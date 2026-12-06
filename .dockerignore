@@ -1,0 +1,13 @@
+.git
+.venv
+venv
+__pycache__
+*.py[cod]
+.pytest_cache
+.DS_Store
+*.db
+*.sqlite
+*.sqlite3
+backend/app/data/ohlcv_live_cache.json
+backend/app/data/bhavcopy_cache.json
+backend/app/ml/artifacts/*.joblib

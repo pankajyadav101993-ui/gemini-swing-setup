@@ -1,0 +1,26 @@
+# Python environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+
+# OS & editor files
+.DS_Store
+.vscode/
+.idea/
+
+# Environment variables
+.env
+.env.*
+
+# Runtime databases & live market data caches
+*.db
+*.sqlite
+*.sqlite3
+backend/app/data/ohlcv_live_cache.json
+backend/app/data/bhavcopy_cache.json
+backend/app/ml/artifacts/*.joblib

@@ -1,0 +1,817 @@
+"""REST API endpoints for Gemini Swing Setup."""
+
+import json
+from typing import Any, Dict, List, Optional
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.orm import Session
+
+from app.config import settings
+from app.database import get_db
+from app.engine.data_fetcher import load_symbol_universe
+from app.engine.scanner import (
+    config_to_dict,
+    get_latest_scan_run,
+    get_or_create_config,
+    get_stock_analysis_data,
+    run_full_scan,
+)
+from app.engine.trap_filter import build_execution_review
+from app.ml.outcome_tracker import backfill_historical_signals
+from app.ml.trainer import (
+    promote_model_version,
+    rollback_to_baseline,
+    score_setup_with_active_model,
+    serialize_model_version,
+    train_walk_forward_model,
+)
+from app.models import MLModelVersion, ScanResult, ScannerConfig, SignalOutcome, WatchlistItem
+from app.schemas import (
+    MLTrainRequest,
+    MarketRegimeResponse,
+    PortfolioExecuteRequest,
+    ScanTriggerRequest,
+    ScannerConfigSchema,
+    WatchlistCreateRequest,
+    WatchlistUpdateRequest,
+    round_nested_floats,
+)
+
+router = APIRouter(prefix="/api", tags=["api"])
+
+
+def _latest_results_rows(db: Session) -> tuple:
+    run = get_latest_scan_run(db)
+    if not run:
+        try:
+            run_full_scan(db)
+            run = get_latest_scan_run(db)
+        except Exception:
+            pass
+    if not run:
+        return None, []
+    rows = db.query(ScanResult).filter(ScanResult.scan_run_id == run.id).all()
+    return run, rows
+
+
+@router.get("/market-regime", response_model=MarketRegimeResponse)
+def get_market_regime(db: Session = Depends(get_db)):
+    run, rows = _latest_results_rows(db)
+    if not run:
+        return round_nested_floats(
+            {
+                "regime": "Choppy",
+                "nifty_close": 0.0,
+                "nifty_change": 0.0,
+                "nifty_change_pct": 0.0,
+                "nifty_ema20": 0.0,
+                "nifty_ema50": 0.0,
+                "india_vix": 0.0,
+                "vix_change_pct": 0.0,
+                "advances": 0,
+                "declines": 0,
+                "advance_decline_ratio": 1.0,
+                "data_mode": "Live NSE EOD",
+                "synced_at_ist": "Initial scan in progress...",
+                "regime_notes": "Initial Nifty 500 scan is warming up. Click Run Live Scan in a few seconds.",
+                "total_scanned": 0,
+                "qualified_count": 0,
+                "trap_count": 0,
+                "high_conviction_count": 0,
+                "watch_count": 0,
+                "fresh_t0_count": 0,
+                "confirmed_follow_through_count": 0,
+            }
+        )
+    qualified = [r for r in rows if r.is_qualified]
+    high_conv = sum(1 for r in qualified if r.classification == "High Conviction")
+    watch_cnt = sum(1 for r in qualified if r.classification == "Qualified / Watch")
+    fresh_t0 = sum(1 for r in qualified if r.signal_age_days == 0)
+    confirmed_ft = sum(1 for r in qualified if r.signal_age_days >= 1 and r.confirmation_status == "Confirmed")
+
+    payload = {
+        "regime": run.regime,
+        "nifty_close": run.nifty_close,
+        "nifty_change": run.nifty_change,
+        "nifty_change_pct": run.nifty_change_pct,
+        "nifty_ema20": run.nifty_ema20,
+        "nifty_ema50": run.nifty_ema50,
+        "india_vix": run.india_vix,
+        "vix_change_pct": run.vix_change_pct,
+        "advances": run.advances,
+        "declines": run.declines,
+        "advance_decline_ratio": run.advance_decline_ratio,
+        "data_mode": run.data_mode,
+        "synced_at_ist": run.synced_at_ist,
+        "regime_notes": run.regime_notes,
+        "total_scanned": run.total_scanned,
+        "qualified_count": run.qualified_count,
+        "trap_count": run.trap_count,
+        "high_conviction_count": high_conv,
+        "watch_count": watch_cnt,
+        "fresh_t0_count": fresh_t0,
+        "confirmed_follow_through_count": confirmed_ft,
+    }
+    return round_nested_floats(payload)
+
+
+@router.get("/setups/qualified")
+def get_qualified_setups(
+    strategy: str = Query("All"),
+    age: str = Query("All"),
+    confirmation: str = Query("All"),
+    sector: str = Query("All"),
+    min_score: float = Query(0.0),
+    min_delivery: float = Query(0.0),
+    sort_by: str = Query("quality_score"),
+    search: str = Query(""),
+    db: Session = Depends(get_db),
+):
+    run, rows = _latest_results_rows(db)
+    if not run:
+        return round_nested_floats(
+            {
+                "data_mode": "INITIALIZING",
+                "synced_at_ist": "",
+                "count": 0,
+                "sectors": [],
+                "items": [],
+            }
+        )
+    cfg = config_to_dict(get_or_create_config(db))
+    items = []
+    for r in rows:
+        if r.is_qualified:
+            d = json.loads(r.payload_json)
+            if "execution_review" not in d:
+                d["execution_review"] = build_execution_review(d, cfg)
+            ml_pred = score_setup_with_active_model(d, run.regime, db)
+            if ml_pred:
+                d["ml_prediction"] = ml_pred
+            items.append(d)
+
+    if strategy and strategy != "All":
+        norm = strategy.strip().upper().replace(" ", "_")
+        items = [
+            it for it in items
+            if it["strategy_code"] == norm or it["strategy_label"].lower() == strategy.strip().lower()
+        ]
+
+    if age and age != "All":
+        if age == "T0":
+            items = [it for it in items if it["signal_age_days"] == 0]
+        elif age == "T+1":
+            items = [it for it in items if it["signal_age_days"] == 1]
+        elif age in ("T+2/T+3", "T+2", "T+3"):
+            items = [it for it in items if it["signal_age_days"] in (2, 3)]
+
+    if confirmation and confirmation != "All":
+        items = [it for it in items if it["confirmation_status"].lower() == confirmation.strip().lower()]
+
+    if sector and sector != "All":
+        items = [it for it in items if it["sector"].lower() == sector.strip().lower()]
+
+    if min_score > 0:
+        items = [it for it in items if it["quality_score"] >= min_score]
+
+    if min_delivery > 0:
+        items = [it for it in items if it["delivery_pct"] >= min_delivery]
+
+    if search.strip():
+        q = search.strip().lower()
+        items = [it for it in items if q in it["symbol"].lower() or q in it["name"].lower()]
+
+    if sort_by == "signal_age_days":
+        items.sort(key=lambda x: (x["signal_age_days"], -x["quality_score"]))
+    elif sort_by in ("volume_ratio", "delivery_pct", "rs_vs_nifty_20d", "quality_score"):
+        items.sort(key=lambda x: x.get(sort_by, 0.0), reverse=True)
+    else:
+        items.sort(key=lambda x: x["quality_score"], reverse=True)
+
+    sectors = sorted({json.loads(r.payload_json)["sector"] for r in rows})
+    return round_nested_floats(
+        {
+            "data_mode": run.data_mode,
+            "synced_at_ist": run.synced_at_ist,
+            "count": len(items),
+            "sectors": sectors,
+            "items": items,
+        }
+    )
+
+
+@router.get("/setups/traps")
+def get_trap_setups(
+    trap_type: str = Query("All"),
+    sector: str = Query("All"),
+    search: str = Query(""),
+    db: Session = Depends(get_db),
+):
+    run, rows = _latest_results_rows(db)
+    if not run:
+        return round_nested_floats(
+            {
+                "data_mode": "INITIALIZING",
+                "synced_at_ist": "",
+                "count": 0,
+                "trap_types": [],
+                "sectors": [],
+                "items": [],
+            }
+        )
+    cfg = config_to_dict(get_or_create_config(db))
+    all_traps = []
+    for r in rows:
+        if not r.is_qualified:
+            d = json.loads(r.payload_json)
+            if "execution_review" not in d:
+                d["execution_review"] = build_execution_review(d, cfg)
+            ml_pred = score_setup_with_active_model(d, run.regime, db)
+            if ml_pred:
+                d["ml_prediction"] = ml_pred
+            all_traps.append(d)
+    trap_types = sorted({it.get("primary_trap_type") or "Other" for it in all_traps})
+    sectors = sorted({it["sector"] for it in all_traps})
+
+    items = all_traps
+    if trap_type and trap_type != "All":
+        items = [it for it in items if (it.get("primary_trap_type") or "").lower() == trap_type.strip().lower()]
+    if sector and sector != "All":
+        items = [it for it in items if it["sector"].lower() == sector.strip().lower()]
+    if search.strip():
+        q = search.strip().lower()
+        items = [it for it in items if q in it["symbol"].lower() or q in it["name"].lower()]
+
+    items.sort(key=lambda x: x["quality_score"])
+    return round_nested_floats(
+        {
+            "data_mode": run.data_mode,
+            "synced_at_ist": run.synced_at_ist,
+            "count": len(items),
+            "trap_types": trap_types,
+            "sectors": sectors,
+            "items": items,
+        }
+    )
+
+
+@router.get("/stocks/search")
+def search_stocks(q: str = Query(""), db: Session = Depends(get_db)):
+    run, rows = _latest_results_rows(db)
+    by_sym = {r.symbol: r for r in rows}
+    catalog = load_symbol_universe("Nifty 500")
+    query = q.strip().lower()
+    results = []
+    for entry in catalog:
+        sym = entry["symbol"]
+        if not query or query in sym.lower() or query in entry["name"].lower() or query in entry["sector"].lower():
+            scan_row = by_sym.get(sym)
+            results.append(
+                {
+                    "symbol": sym,
+                    "name": entry["name"],
+                    "sector": entry["sector"],
+                    "universe_tier": entry["universe_tier"],
+                    "status": (
+                        scan_row.classification if scan_row else "Monitoring"
+                    ),
+                    "quality_score": scan_row.quality_score if scan_row else None,
+                }
+            )
+        if len(results) >= 12:
+            break
+    return round_nested_floats({"items": results, "data_mode": run.data_mode if run else "INITIALIZING"})
+
+
+@router.get("/stocks/{symbol}/execution-review")
+def get_stock_execution_review(symbol: str, db: Session = Depends(get_db)):
+    data = get_stock_analysis_data(db, symbol)
+    if not data:
+        raise HTTPException(status_code=404, detail=f"Symbol '{symbol}' not found")
+    run = get_latest_scan_run(db)
+    ml_pred = score_setup_with_active_model(data["setup"], run.regime if run else "Bullish", db)
+    if ml_pred:
+        data["setup"]["ml_prediction"] = ml_pred
+    return round_nested_floats(
+        {
+            "symbol": data["symbol"],
+            "data_mode": data["data_mode"],
+            "setup": data["setup"],
+            "execution_review": data["setup"]["execution_review"],
+        }
+    )
+
+
+@router.get("/stocks/{symbol}/analysis")
+def get_stock_analysis(symbol: str, db: Session = Depends(get_db)):
+    data = get_stock_analysis_data(db, symbol)
+    if not data:
+        raise HTTPException(status_code=404, detail=f"Symbol '{symbol}' not found in universe or market snapshot")
+    run = get_latest_scan_run(db)
+    ml_pred = score_setup_with_active_model(data["setup"], run.regime if run else "Bullish", db)
+    if ml_pred:
+        data["setup"]["ml_prediction"] = ml_pred
+    return round_nested_floats(data)
+
+
+@router.post("/scan/run")
+def trigger_scan(req: Optional[ScanTriggerRequest] = None, db: Session = Depends(get_db)):
+    try:
+        summary = run_full_scan(db)
+        return round_nested_floats({"status": "ok", **summary})
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+def _compute_journal_metrics(
+    item: WatchlistItem,
+    current_price: Optional[float],
+    scan_row: Optional[ScanResult] = None,
+) -> Dict[str, Any]:
+    entry = item.entry_price
+    sl = item.stop_loss
+    qty = item.quantity or 0
+    ref_price = item.exit_price if (item.status == "closed" and item.exit_price is not None) else current_price
+    pnl_inr = 0.0
+    r_mult = 0.0
+    capital_deployed = 0.0
+    risk_inr = 0.0
+    if entry is not None and qty > 0:
+        capital_deployed = entry * qty
+    if entry is not None and ref_price is not None and qty > 0:
+        pnl_inr = (ref_price - entry) * qty
+    if entry is not None and sl is not None:
+        risk = abs(entry - sl)
+        if qty > 0:
+            risk_inr = risk * qty
+        if risk > 0 and ref_price is not None:
+            r_mult = (ref_price - entry) / risk
+
+    live_validity = "Valid / Active"
+    if item.status == "closed":
+        live_validity = "Closed"
+    elif current_price is not None:
+        if sl is not None and current_price <= sl:
+            live_validity = "Stop-Loss Breached"
+        elif item.target_2 is not None and current_price >= item.target_2:
+            live_validity = "Target 2 Hit"
+        elif item.target_1 is not None and current_price >= item.target_1:
+            live_validity = "Target 1 Hit"
+        elif scan_row is not None and not scan_row.is_qualified:
+            live_validity = "Setup Invalidated"
+
+    return {
+        "id": item.id,
+        "symbol": item.symbol,
+        "name": item.name,
+        "sector": item.sector,
+        "strategy_label": item.strategy_label,
+        "strategy_logic": item.strategy_logic or "",
+        "selection_reason": item.selection_reason or "",
+        "validity_snapshot": item.validity_snapshot or live_validity,
+        "live_validity": live_validity,
+        "status": item.status,
+        "notes": item.notes,
+        "entry_price": item.entry_price,
+        "stop_loss": item.stop_loss,
+        "target_1": item.target_1,
+        "target_2": item.target_2,
+        "exit_price": item.exit_price,
+        "quantity": item.quantity,
+        "capital_deployed": round(capital_deployed, 2),
+        "risk_inr": round(risk_inr, 2),
+        "pnl_inr": round(pnl_inr, 2),
+        "r_multiple": round(r_mult, 2),
+        "current_price": round(current_price, 2) if current_price is not None else None,
+        "created_at": item.created_at.isoformat() if item.created_at else "",
+        "updated_at": item.updated_at.isoformat() if item.updated_at else "",
+    }
+
+
+@router.get("/watchlist")
+def list_watchlist(db: Session = Depends(get_db)):
+    _, rows = _latest_results_rows(db)
+    by_sym = {r.symbol: r for r in rows}
+    items = db.query(WatchlistItem).order_by(WatchlistItem.updated_at.desc()).all()
+    enriched = [
+        _compute_journal_metrics(
+            it,
+            float(by_sym[it.symbol].close) if it.symbol in by_sym else it.entry_price,
+            by_sym.get(it.symbol),
+        )
+        for it in items
+    ]
+    active_items = [x for x in enriched if x["status"] == "entered"]
+    watching_items = [x for x in enriched if x["status"] == "watching"]
+    closed_items = [x for x in enriched if x["status"] == "closed"]
+    total_pnl = sum(x["pnl_inr"] for x in enriched)
+    total_capital_deployed = sum(x["capital_deployed"] for x in active_items)
+    total_open_risk_inr = sum(x["risk_inr"] for x in active_items)
+
+    return round_nested_floats(
+        {
+            "count": len(enriched),
+            "total_pnl_inr": total_pnl,
+            "portfolio_summary": {
+                "active_count": len(active_items),
+                "watching_count": len(watching_items),
+                "closed_count": len(closed_items),
+                "total_capital_deployed": total_capital_deployed,
+                "total_open_risk_inr": total_open_risk_inr,
+                "total_pnl_inr": total_pnl,
+            },
+            "items": enriched,
+        }
+    )
+
+
+@router.post("/portfolio/execute")
+def execute_trade_to_portfolio(payload: PortfolioExecuteRequest, db: Session = Depends(get_db)):
+    """Select a reviewed setup for execution and add/update it as an active portfolio position."""
+    _, rows = _latest_results_rows(db)
+    by_sym = {r.symbol: r for r in rows}
+    scan_row = by_sym.get(payload.symbol)
+    catalog = {m["symbol"]: m for m in load_symbol_universe("Nifty 500")}
+    meta = catalog.get(payload.symbol, {})
+
+    cfg = config_to_dict(get_or_create_config(db))
+    review = None
+    if scan_row:
+        d = json.loads(scan_row.payload_json)
+        review = d.get("execution_review") or build_execution_review(d, cfg)
+
+    strat_label = payload.strategy_label or (scan_row.strategy_label if scan_row else "Swing Setup")
+    strat_logic = payload.strategy_logic or (review["strategy_logic"] if review else "")
+    sel_reason = payload.selection_reason or (" | ".join(review["reasons"]) if review else payload.notes)
+    val_snap = payload.validity_snapshot or (review["validity_label"] if review else "Manual Execution")
+
+    t1 = payload.target_1 if payload.target_1 is not None else (float(scan_row.target_1) if scan_row else round(payload.entry_price + 2 * abs(payload.entry_price - payload.stop_loss), 2))
+    t2 = payload.target_2 if payload.target_2 is not None else (float(scan_row.target_2) if scan_row else round(payload.entry_price + 3 * abs(payload.entry_price - payload.stop_loss), 2))
+
+    existing = db.query(WatchlistItem).filter(WatchlistItem.symbol == payload.symbol).first()
+    if existing:
+        existing.status = "entered"
+        existing.entry_price = payload.entry_price
+        existing.stop_loss = payload.stop_loss
+        existing.target_1 = t1
+        existing.target_2 = t2
+        existing.quantity = payload.quantity
+        existing.strategy_label = strat_label
+        existing.strategy_logic = strat_logic
+        existing.selection_reason = sel_reason
+        existing.validity_snapshot = val_snap
+        if payload.notes:
+            existing.notes = payload.notes
+        db.commit()
+        db.refresh(existing)
+        cur_p = float(scan_row.close) if scan_row else existing.entry_price
+        return round_nested_floats(_compute_journal_metrics(existing, cur_p, scan_row))
+
+    item = WatchlistItem(
+        symbol=payload.symbol,
+        name=scan_row.name if scan_row else meta.get("name", payload.symbol),
+        sector=scan_row.sector if scan_row else meta.get("sector", "NSE Equity"),
+        strategy_label=strat_label,
+        strategy_logic=strat_logic,
+        selection_reason=sel_reason,
+        validity_snapshot=val_snap,
+        status="entered",
+        notes=payload.notes or f"Executed {strat_label} ({val_snap})",
+        entry_price=payload.entry_price,
+        stop_loss=payload.stop_loss,
+        target_1=t1,
+        target_2=t2,
+        quantity=payload.quantity,
+    )
+    db.add(item)
+    db.commit()
+    db.refresh(item)
+    cur_p = float(scan_row.close) if scan_row else item.entry_price
+    return round_nested_floats(_compute_journal_metrics(item, cur_p, scan_row))
+
+
+@router.post("/watchlist")
+def add_watchlist_item(payload: WatchlistCreateRequest, db: Session = Depends(get_db)):
+    _, rows = _latest_results_rows(db)
+    by_sym = {r.symbol: r for r in rows}
+    scan_row = by_sym.get(payload.symbol)
+    catalog = {m["symbol"]: m for m in load_symbol_universe("Nifty 500")}
+    meta = catalog.get(payload.symbol, {})
+
+    existing = db.query(WatchlistItem).filter(WatchlistItem.symbol == payload.symbol).first()
+    if existing:
+        if payload.notes:
+            existing.notes = payload.notes
+        if payload.entry_price is not None:
+            existing.entry_price = payload.entry_price
+        if payload.stop_loss is not None:
+            existing.stop_loss = payload.stop_loss
+        if payload.target_1 is not None:
+            existing.target_1 = payload.target_1
+        if payload.target_2 is not None:
+            existing.target_2 = payload.target_2
+        if payload.strategy_logic:
+            existing.strategy_logic = payload.strategy_logic
+        if payload.selection_reason:
+            existing.selection_reason = payload.selection_reason
+        if payload.validity_snapshot:
+            existing.validity_snapshot = payload.validity_snapshot
+        if payload.quantity:
+            existing.quantity = payload.quantity
+        if payload.status:
+            existing.status = payload.status
+        db.commit()
+        db.refresh(existing)
+        cur_p = float(scan_row.close) if scan_row else existing.entry_price
+        return round_nested_floats(_compute_journal_metrics(existing, cur_p, scan_row))
+
+    entry_p = payload.entry_price if payload.entry_price is not None else (float(scan_row.pivot) if scan_row else None)
+    sl_p = payload.stop_loss if payload.stop_loss is not None else (float(scan_row.stop_loss) if scan_row else None)
+    t1_p = payload.target_1 if payload.target_1 is not None else (float(scan_row.target_1) if scan_row else None)
+    t2_p = payload.target_2 if payload.target_2 is not None else (float(scan_row.target_2) if scan_row else None)
+
+    item = WatchlistItem(
+        symbol=payload.symbol,
+        name=payload.name or (scan_row.name if scan_row else meta.get("name", payload.symbol)),
+        sector=payload.sector or (scan_row.sector if scan_row else meta.get("sector", "NSE Equity")),
+        strategy_label=payload.strategy_label or (scan_row.strategy_label if scan_row else "Manual Watch"),
+        strategy_logic=payload.strategy_logic or "",
+        selection_reason=payload.selection_reason or "",
+        validity_snapshot=payload.validity_snapshot or "",
+        status=payload.status or "watching",
+        notes=payload.notes,
+        entry_price=entry_p,
+        stop_loss=sl_p,
+        target_1=t1_p,
+        target_2=t2_p,
+        exit_price=payload.exit_price,
+        quantity=payload.quantity,
+    )
+    db.add(item)
+    db.commit()
+    db.refresh(item)
+    cur_p = float(scan_row.close) if scan_row else item.entry_price
+    return round_nested_floats(_compute_journal_metrics(item, cur_p, scan_row))
+
+
+@router.put("/watchlist/{item_id}")
+def update_watchlist_item(item_id: int, payload: WatchlistUpdateRequest, db: Session = Depends(get_db)):
+    item = db.query(WatchlistItem).filter(WatchlistItem.id == item_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Watchlist item not found")
+
+    for field in ("status", "notes", "entry_price", "stop_loss", "target_1", "target_2", "exit_price", "quantity"):
+        val = getattr(payload, field)
+        if val is not None:
+            setattr(item, field, val)
+
+    db.commit()
+    db.refresh(item)
+    _, rows = _latest_results_rows(db)
+    by_sym = {r.symbol: r for r in rows}
+    scan_row = by_sym.get(item.symbol)
+    cur_p = float(scan_row.close) if scan_row else item.entry_price
+    return round_nested_floats(_compute_journal_metrics(item, cur_p, scan_row))
+
+
+@router.delete("/watchlist/{item_id}")
+def delete_watchlist_item(item_id: int, db: Session = Depends(get_db)):
+    item = db.query(WatchlistItem).filter(WatchlistItem.id == item_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Watchlist item not found")
+    db.delete(item)
+    db.commit()
+    return {"status": "deleted", "id": item_id}
+
+
+@router.get("/settings")
+def get_scanner_settings(db: Session = Depends(get_db)):
+    cfg = get_or_create_config(db)
+    return round_nested_floats(config_to_dict(cfg))
+
+
+@router.put("/settings")
+def update_scanner_settings(payload: ScannerConfigSchema, db: Session = Depends(get_db)):
+    cfg = get_or_create_config(db)
+    cfg.universe = payload.universe
+    cfg.custom_tickers = payload.custom_tickers
+    cfg.min_avg_turnover_cr = payload.min_avg_turnover_cr
+    cfg.min_price = payload.min_price
+    cfg.max_signal_age = payload.max_signal_age
+    cfg.min_volume_mult = payload.min_volume_mult
+    cfg.min_delivery_pct = payload.min_delivery_pct
+    cfg.max_upper_wick_pct = payload.max_upper_wick_pct
+    cfg.rsi_min = payload.rsi_min
+    cfg.rsi_max = payload.rsi_max
+    cfg.max_extension_atr = payload.max_extension_atr
+    cfg.max_extension_pct = payload.max_extension_pct
+    db.commit()
+    db.refresh(cfg)
+    return round_nested_floats(config_to_dict(cfg))
+
+
+@router.get("/ml/overview")
+def get_ml_overview(db: Session = Depends(get_db)):
+    total_outcomes = db.query(SignalOutcome).count()
+    closed_outcomes = db.query(SignalOutcome).filter(SignalOutcome.outcome_status != "OPEN").count()
+    open_outcomes = total_outcomes - closed_outcomes
+    qualified_outcomes = db.query(SignalOutcome).filter(SignalOutcome.is_qualified.is_(True)).count()
+    trap_outcomes = total_outcomes - qualified_outcomes
+
+    models = db.query(MLModelVersion).order_by(MLModelVersion.id.desc()).all()
+    serialized_models = [serialize_model_version(m) for m in models]
+    active_model = next((m for m in serialized_models if m["is_active"]), None)
+    latest_model = serialized_models[0] if serialized_models else None
+
+    recent_rows = (
+        db.query(SignalOutcome)
+        .filter(SignalOutcome.outcome_status != "OPEN")
+        .order_by(SignalOutcome.trigger_date.desc(), SignalOutcome.id.desc())
+        .limit(30)
+        .all()
+    )
+    recent_outcomes = [
+        {
+            "symbol": r.symbol,
+            "trigger_date": r.trigger_date,
+            "strategy_label": r.strategy_label,
+            "market_regime": r.market_regime,
+            "is_qualified": r.is_qualified,
+            "primary_trap_type": r.primary_trap_type,
+            "quality_score": r.quality_score,
+            "entry_ref": r.entry_ref,
+            "stop_loss": r.stop_loss,
+            "target_1": r.target_1,
+            "bars_tracked": r.bars_tracked,
+            "outcome_status": r.outcome_status,
+            "realized_r": r.realized_r,
+            "return_pct": r.return_pct,
+            "mfe_r": r.mfe_r,
+            "mae_r": r.mae_r,
+            "source": r.source,
+        }
+        for r in recent_rows
+    ]
+
+    return round_nested_floats(
+        {
+            "dataset": {
+                "total": total_outcomes,
+                "closed": closed_outcomes,
+                "open": open_outcomes,
+                "qualified": qualified_outcomes,
+                "traps": trap_outcomes,
+            },
+            "active_model": active_model,
+            "latest_model": latest_model,
+            "models": serialized_models,
+            "recent_outcomes": recent_outcomes,
+        }
+    )
+
+
+@router.post("/ml/backfill-and-train")
+def run_ml_backfill_and_train(req: Optional[MLTrainRequest] = None, db: Session = Depends(get_db)):
+    horizon = req.horizon_days if req else 20
+    try:
+        bf_stats = backfill_historical_signals(db, horizon=horizon)
+        model_row = train_walk_forward_model(db, horizon=horizon)
+        return round_nested_floats(
+            {
+                "status": "ok",
+                "backfill": bf_stats,
+                "model": serialize_model_version(model_row),
+            }
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"ML training failed: {exc}")
+
+
+@router.post("/ml/models/{model_id}/promote")
+def promote_ml_model(model_id: int, db: Session = Depends(get_db)):
+    try:
+        m = promote_model_version(db, model_id)
+        return round_nested_floats({"status": "promoted", "model": serialize_model_version(m)})
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@router.post("/ml/models/rollback")
+def rollback_ml_model(db: Session = Depends(get_db)):
+    rollback_to_baseline(db)
+    return {"status": "rolled_back", "active_model": None}
+
+
+@router.post("/settings/reset")
+def reset_scanner_settings(db: Session = Depends(get_db)):
+    cfg = get_or_create_config(db)
+    cfg.universe = settings.default_universe
+    cfg.custom_tickers = ""
+    cfg.min_avg_turnover_cr = settings.default_min_avg_turnover_cr
+    cfg.min_price = settings.default_min_price
+    cfg.max_signal_age = settings.default_max_signal_age
+    cfg.min_volume_mult = settings.default_min_volume_mult
+    cfg.min_delivery_pct = settings.default_min_delivery_pct
+    cfg.max_upper_wick_pct = settings.default_max_upper_wick_pct
+    cfg.rsi_min = settings.default_rsi_min
+    cfg.rsi_max = settings.default_rsi_max
+    cfg.max_extension_atr = settings.default_max_extension_atr
+    cfg.max_extension_pct = settings.default_max_extension_pct
+    db.commit()
+    db.refresh(cfg)
+    return round_nested_floats(config_to_dict(cfg))
+
+
+@router.get("/ml/overview")
+def get_ml_overview(db: Session = Depends(get_db)):
+    total_outcomes = db.query(SignalOutcome).count()
+    closed_outcomes = db.query(SignalOutcome).filter(SignalOutcome.outcome_status != "OPEN").count()
+    open_outcomes = total_outcomes - closed_outcomes
+    qualified_outcomes = db.query(SignalOutcome).filter(SignalOutcome.is_qualified.is_(True)).count()
+    trap_outcomes = total_outcomes - qualified_outcomes
+
+    models = db.query(MLModelVersion).order_by(MLModelVersion.id.desc()).all()
+    serialized_models = [serialize_model_version(m) for m in models]
+    active_model = next((m for m in serialized_models if m["is_active"]), None)
+    latest_model = serialized_models[0] if serialized_models else None
+
+    recent_rows = (
+        db.query(SignalOutcome)
+        .filter(SignalOutcome.outcome_status != "OPEN")
+        .order_by(SignalOutcome.trigger_date.desc(), SignalOutcome.id.desc())
+        .limit(30)
+        .all()
+    )
+    recent_outcomes = [
+        {
+            "symbol": r.symbol,
+            "trigger_date": r.trigger_date,
+            "strategy_label": r.strategy_label,
+            "market_regime": r.market_regime,
+            "is_qualified": r.is_qualified,
+            "primary_trap_type": r.primary_trap_type,
+            "quality_score": r.quality_score,
+            "entry_ref": r.entry_ref,
+            "stop_loss": r.stop_loss,
+            "target_1": r.target_1,
+            "bars_tracked": r.bars_tracked,
+            "outcome_status": r.outcome_status,
+            "realized_r": r.realized_r,
+            "return_pct": r.return_pct,
+            "mfe_r": r.mfe_r,
+            "mae_r": r.mae_r,
+            "source": r.source,
+        }
+        for r in recent_rows
+    ]
+
+    return round_nested_floats(
+        {
+            "dataset": {
+                "total": total_outcomes,
+                "closed": closed_outcomes,
+                "open": open_outcomes,
+                "qualified": qualified_outcomes,
+                "traps": trap_outcomes,
+            },
+            "active_model": active_model,
+            "latest_model": latest_model,
+            "models": serialized_models,
+            "recent_outcomes": recent_outcomes,
+        }
+    )
+
+
+@router.post("/ml/backfill-and-train")
+def run_ml_backfill_and_train(req: Optional[MLTrainRequest] = None, db: Session = Depends(get_db)):
+    horizon = req.horizon_days if req else 20
+    try:
+        bf_stats = backfill_historical_signals(db, horizon=horizon)
+        model_row = train_walk_forward_model(db, horizon=horizon)
+        return round_nested_floats(
+            {
+                "status": "ok",
+                "backfill": bf_stats,
+                "model": serialize_model_version(model_row),
+            }
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"ML training failed: {exc}")
+
+
+@router.post("/ml/models/{model_id}/promote")
+def promote_ml_model(model_id: int, db: Session = Depends(get_db)):
+    try:
+        m = promote_model_version(db, model_id)
+        return round_nested_floats({"status": "promoted", "model": serialize_model_version(m)})
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@router.post("/ml/models/rollback")
+def rollback_ml_model(db: Session = Depends(get_db)):
+    rollback_to_baseline(db)
+    return {"status": "rolled_back", "active_model": None}

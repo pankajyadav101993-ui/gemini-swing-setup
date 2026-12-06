@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light">
+  <title>Gemini Swing Setup — Institutional NSE Screener &amp; Anti-Trap Engine</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/css/light-theme.css">
+  <script src="/static/vendor/lightweight-charts.standalone.production.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand-group">
+        <div class="brand-logo" aria-hidden="true">GS</div>
+        <div>
+          <div class="brand-title">Gemini Swing Setup</div>
+          <div class="brand-subtitle">NSE Cash Equity &middot; Anti-Trap Swing Portal</div>
+        </div>
+      </div>
+
+      <nav class="nav-links" aria-label="Main navigation">
+        <a href="/" class="nav-link active" data-route="/">Qualified Setups</a>
+        <a href="/traps" class="nav-link" data-route="/traps">
+          Trap Radar <span class="nav-badge-trap num" id="nav-trap-count">0</span>
+        </a>
+        <a href="/watchlist" class="nav-link" data-route="/watchlist">Portfolio &amp; Watchlist</a>
+        <a href="/lab" class="nav-link" data-route="/lab">ML Edge Lab</a>
+        <a href="/settings" class="nav-link" data-route="/settings">Scanner Rules</a>
+      </nav>
+
+      <div class="header-tools">
+        <div class="regime-pill bullish" id="regime-pill">
+          <span class="regime-dot"></span>
+          <span>Loading Regime...</span>
+        </div>
+
+        <div class="search-wrap">
+          <span class="search-icon" aria-hidden="true">&#128269;</span>
+          <input id="global-search" class="search-input" type="search" placeholder="Search NSE symbol..." autocomplete="off">
+          <div id="search-dropdown" class="search-dropdown"></div>
+        </div>
+
+        <div class="sync-meta">
+          <span id="data-mode-pill" class="mode-pill live">Live NSE EOD</span>
+          <span id="sync-timestamp" class="num" style="color:var(--text-muted);">Synced: --</span>
+        </div>
+
+        <button id="btn-run-scan" class="btn btn-primary">Run Live Scan</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="main-container" id="app-root">
+    <div class="card" style="padding:36px;text-align:center;color:var(--text-secondary);">
+      Initializing Gemini Swing Setup...
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <span>
+        <strong>Compliance Notice:</strong> Gemini Swing Setup is a technical screening and educational decision-support tool, not SEBI-registered investment advice.
+      </span>
+      <span>NSE Cash Equity Universe &middot; Daylight Institutional Theme</span>
+    </div>
+  </footer>
+
+  <div id="execution-modal-root"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="/static/js/app.js"></script>
+</body>
+</html>
