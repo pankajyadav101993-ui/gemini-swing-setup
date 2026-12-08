@@ -7,7 +7,7 @@ import { openExecutionModal } from "./executionModal.js";
 import { badgeClassForStatus, escapeHtml, formatINR, formatPct, scoreColor } from "./formatters.js";
 import { renderMlLab } from "./mlLab.js";
 import { bindPositionCalculator } from "./positionCalc.js";
-import { openVixDetailsModal } from "./vixModal.js";
+import { openVixDetailsModal } from "./vixModal.js?v=20261208";
 
 const appState = {
   regime: null,
