@@ -1,13 +1,14 @@
 """REST API endpoints for Gemini Swing Setup."""
 
 import json
+import math
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.database import get_db
-from app.engine.data_fetcher import load_symbol_universe
+from app.engine.data_fetcher import _LATEST_LIVE_CACHE, _fetch_single_yfinance, load_symbol_universe
 from app.engine.scanner import (
     config_to_dict,
     get_latest_scan_run,
@@ -112,6 +113,122 @@ def get_market_regime(db: Session = Depends(get_db)):
         "confirmed_follow_through_count": confirmed_ft,
     }
     return round_nested_floats(payload)
+
+
+def _vix_zone(vix: float) -> str:
+    if vix < 15.0:
+        return "Calm (< 15.0)"
+    if vix <= 17.5:
+        return "Normal (15.0 - 17.5)"
+    if vix < 19.5:
+        return "Elevated (17.5 - 19.5)"
+    return "High Fear (>= 19.5)"
+
+
+@router.get("/market-regime/vix-details")
+def get_vix_details(db: Session = Depends(get_db)):
+    run = get_latest_scan_run(db)
+    vix_df = _LATEST_LIVE_CACHE.get("vix_df")
+    if vix_df is None or vix_df.empty:
+        try:
+            fetched = _fetch_single_yfinance("^INDIAVIX")
+            if fetched is not None and not fetched.empty:
+                _LATEST_LIVE_CACHE["vix_df"] = fetched
+                vix_df = fetched
+        except Exception:
+            vix_df = None
+
+    recent_sessions: List[Dict[str, Any]] = []
+    if vix_df is not None and not vix_df.empty:
+        closes = vix_df["close"].astype(float)
+        india_vix = float(closes.iloc[-1])
+        latest_date = str(vix_df["date"].iloc[-1])
+        latest_open = float(vix_df["open"].iloc[-1])
+        latest_high = float(vix_df["high"].iloc[-1])
+        latest_low = float(vix_df["low"].iloc[-1])
+        prev_vix = float(closes.iloc[-2]) if len(closes) >= 2 else india_vix
+        prev_date = str(vix_df["date"].iloc[-2]) if len(closes) >= 2 else latest_date
+        vix_change = india_vix - prev_vix
+        vix_change_pct = (vix_change / prev_vix * 100.0) if prev_vix > 0 else 0.0
+
+        tail20 = closes.tail(20)
+        vix_20d_high = float(tail20.max())
+        vix_20d_low = float(tail20.min())
+        vix_20d_avg = float(tail20.mean())
+
+        tail_idx_start = max(0, len(vix_df) - 5)
+        for i in range(len(vix_df) - 1, tail_idx_start - 1, -1):
+            row_close = float(closes.iloc[i])
+            row_prev = float(closes.iloc[i - 1]) if i > 0 else row_close
+            row_chg_pct = ((row_close - row_prev) / row_prev * 100.0) if row_prev > 0 else 0.0
+            recent_sessions.append(
+                {
+                    "date": str(vix_df["date"].iloc[i]),
+                    "open": float(vix_df["open"].iloc[i]),
+                    "high": float(vix_df["high"].iloc[i]),
+                    "low": float(vix_df["low"].iloc[i]),
+                    "close": row_close,
+                    "change_pct": row_chg_pct,
+                }
+            )
+    else:
+        india_vix = float(run.india_vix) if run else 0.0
+        vix_change_pct = float(run.vix_change_pct) if run else 0.0
+        denom = 1.0 + (vix_change_pct / 100.0)
+        prev_vix = (india_vix / denom) if denom > 0 and india_vix > 0 else india_vix
+        vix_change = india_vix - prev_vix
+        latest_date = ""
+        prev_date = ""
+        latest_open = india_vix
+        latest_high = india_vix
+        latest_low = india_vix
+        vix_20d_high = india_vix
+        vix_20d_low = india_vix
+        vix_20d_avg = india_vix
+
+    expected_1d_move_pct = india_vix / math.sqrt(252.0) if india_vix > 0 else 0.0
+    expected_30d_move_pct = india_vix / math.sqrt(12.0) if india_vix > 0 else 0.0
+
+    regime = run.regime if run else "Choppy"
+    nifty_close = float(run.nifty_close) if run else 0.0
+    nifty_ema20 = float(run.nifty_ema20) if run else 0.0
+    nifty_ema50 = float(run.nifty_ema50) if run else 0.0
+    ad_ratio = float(run.advance_decline_ratio) if run else 1.0
+
+    return round_nested_floats(
+        {
+            "ticker": "^INDIAVIX",
+            "data_source": "NSE India VIX EOD (^INDIAVIX via Yahoo Finance)",
+            "synced_at_ist": run.synced_at_ist if run else "Initial scan in progress...",
+            "india_vix": india_vix,
+            "prev_vix": prev_vix,
+            "vix_change": vix_change,
+            "vix_change_pct": vix_change_pct,
+            "latest_date": latest_date,
+            "prev_date": prev_date,
+            "latest_open": latest_open,
+            "latest_high": latest_high,
+            "latest_low": latest_low,
+            "vix_20d_high": vix_20d_high,
+            "vix_20d_low": vix_20d_low,
+            "vix_20d_avg": vix_20d_avg,
+            "vix_zone": _vix_zone(india_vix),
+            "expected_1d_move_pct": expected_1d_move_pct,
+            "expected_30d_move_pct": expected_30d_move_pct,
+            "regime": regime,
+            "nifty_close": nifty_close,
+            "nifty_ema20": nifty_ema20,
+            "nifty_ema50": nifty_ema50,
+            "advance_decline_ratio": ad_ratio,
+            "thresholds": {
+                "bullish_max_vix": 17.5,
+                "bearish_min_vix": 19.5,
+                "bullish_vix_pass": india_vix <= 17.5,
+                "bearish_vix_trigger": india_vix >= 19.5,
+            },
+            "recent_sessions": recent_sessions,
+        }
+    )
 
 
 @router.get("/setups/qualified")

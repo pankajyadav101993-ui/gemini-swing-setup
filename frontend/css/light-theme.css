@@ -209,6 +209,24 @@ a:hover {
   background: currentColor;
 }
 
+.vix-trigger-btn {
+  appearance: none;
+  border: 1px dashed rgba(15, 23, 42, 0.28);
+  background: rgba(255, 255, 255, 0.55);
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.vix-trigger-btn:hover {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: currentColor;
+}
+
 .search-wrap {
   position: relative;
   width: 210px;
