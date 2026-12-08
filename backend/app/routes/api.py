@@ -14,6 +14,7 @@ from app.engine.scanner import (
     get_latest_scan_run,
     get_or_create_config,
     get_stock_analysis_data,
+    get_stock_chart_data,
     run_full_scan,
 )
 from app.engine.trap_filter import build_execution_review
@@ -428,6 +429,20 @@ def get_stock_analysis(symbol: str, db: Session = Depends(get_db)):
     if ml_pred:
         data["setup"]["ml_prediction"] = ml_pred
     return round_nested_floats(data)
+
+
+@router.get("/stocks/{symbol}/chart")
+def get_stock_chart_timeframe(
+    symbol: str,
+    timeframe: str = Query("1d", pattern="^(5m|15m|2h|4h|1d)$"),
+):
+    payload = get_stock_chart_data(symbol, timeframe)
+    if not payload:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Chart data unavailable for '{symbol}' at timeframe '{timeframe}'",
+        )
+    return round_nested_floats(payload)
 
 
 @router.post("/scan/run")

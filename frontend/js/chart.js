@@ -33,7 +33,8 @@ export function renderStockCharts(priceContainer, rsiContainer, chartData, setup
     },
     timeScale: {
       borderColor: "#E2E8F0",
-      timeVisible: true,
+      timeVisible: Boolean(chartData.is_intraday),
+      secondsVisible: false,
     },
   };
 

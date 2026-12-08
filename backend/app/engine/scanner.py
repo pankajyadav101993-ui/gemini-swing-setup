@@ -6,11 +6,13 @@ import pandas as pd
 from sqlalchemy.orm import Session
 
 from app.engine.data_fetcher import (
+    TIMEFRAME_CONFIG,
     fetch_market_bundle,
+    fetch_symbol_timeframe_df,
     format_ist_timestamp,
     load_symbol_universe,
 )
-from app.engine.indicators import compute_ema, enrich_indicators
+from app.engine.indicators import compute_ema, compute_rsi, enrich_indicators
 from app.engine.strategies import detect_recent_setup
 from app.engine.trap_filter import build_execution_review, evaluate_anti_trap
 from app.models import ScanResult, ScanRun, ScannerConfig
@@ -233,6 +235,85 @@ def get_latest_scan_run(db: Session) -> Optional[ScanRun]:
     return db.query(ScanRun).order_by(ScanRun.id.desc()).first()
 
 
+def _build_chart_payload(
+    df: pd.DataFrame,
+    timeframe: str,
+    label: str,
+    max_bars: int,
+    is_intraday: bool,
+) -> Dict[str, Any]:
+    """Compute EMAs/RSI on full bar history and slice to chart payload."""
+    work = df.copy()
+    if "ema_20" not in work.columns:
+        work["ema_20"] = compute_ema(work["close"].astype(float), 20)
+    if "ema_50" not in work.columns:
+        work["ema_50"] = compute_ema(work["close"].astype(float), 50)
+    if "ema_200" not in work.columns:
+        work["ema_200"] = compute_ema(work["close"].astype(float), 200)
+    if "rsi_14" not in work.columns:
+        work["rsi_14"] = compute_rsi(work["close"].astype(float), 14)
+
+    sliced = work.tail(max_bars).reset_index(drop=True)
+    candles = []
+    ema20 = []
+    ema50 = []
+    ema200 = []
+    rsi_series = []
+    volume_series = []
+
+    for _, row in sliced.iterrows():
+        t: Any = int(row["time"]) if is_intraday else str(row["date"])
+        o = round(float(row["open"]), 2)
+        h = round(float(row["high"]), 2)
+        l = round(float(row["low"]), 2)
+        c = round(float(row["close"]), 2)
+        v = round(float(row["volume"]), 2)
+        candles.append({"time": t, "open": o, "high": h, "low": l, "close": c})
+        ema20.append({"time": t, "value": round(float(row["ema_20"]), 2)})
+        ema50.append({"time": t, "value": round(float(row["ema_50"]), 2)})
+        ema200.append({"time": t, "value": round(float(row["ema_200"]), 2)})
+        rsi_series.append({"time": t, "value": round(float(row["rsi_14"]), 2)})
+        volume_series.append(
+            {
+                "time": t,
+                "value": v,
+                "color": "#059669" if c >= o else "#DC2626",
+            }
+        )
+
+    return {
+        "timeframe": timeframe,
+        "label": label,
+        "is_intraday": is_intraday,
+        "bar_count": len(candles),
+        "candles": candles,
+        "ema20": ema20,
+        "ema50": ema50,
+        "ema200": ema200,
+        "rsi": rsi_series,
+        "volume": volume_series,
+    }
+
+
+def get_stock_chart_data(symbol: str, timeframe: str = "1d") -> Optional[Dict[str, Any]]:
+    """Return multi-timeframe OHLCV + EMAs + RSI chart payload for 5m, 15m, 2h, 4h, or 1d."""
+    tf = timeframe.strip().lower()
+    if tf not in TIMEFRAME_CONFIG:
+        tf = "1d"
+    clean_sym = symbol.strip().upper().replace(".NS", "")
+    df, cfg = fetch_symbol_timeframe_df(clean_sym, tf)
+    if df is None or df.empty:
+        return None
+    chart = _build_chart_payload(
+        df=df,
+        timeframe=tf,
+        label=cfg["label"],
+        max_bars=int(cfg["max_bars"]),
+        is_intraday=bool(cfg["intraday"]),
+    )
+    return round_nested_floats({"symbol": clean_sym, "chart": chart})
+
+
 def get_stock_analysis_data(db: Session, symbol: str) -> Optional[Dict[str, Any]]:
     """Build 180-day chart OHLCV + EMAs + RSI + 7-gate audit for a symbol."""
     clean_sym = symbol.strip().upper().replace(".NS", "")
@@ -347,45 +428,19 @@ def get_stock_analysis_data(db: Session, symbol: str) -> Optional[Dict[str, Any]
     if "execution_review" not in setup_payload:
         setup_payload["execution_review"] = build_execution_review(setup_payload, cfg)
 
-    candles = []
-    ema20 = []
-    ema50 = []
-    ema200 = []
-    rsi_series = []
-    volume_series = []
-
-    for _, row in df.iterrows():
-        t = str(row["date"])
-        o = round(float(row["open"]), 2)
-        h = round(float(row["high"]), 2)
-        l = round(float(row["low"]), 2)
-        c = round(float(row["close"]), 2)
-        v = round(float(row["volume"]), 2)
-        candles.append({"time": t, "open": o, "high": h, "low": l, "close": c})
-        ema20.append({"time": t, "value": round(float(row["ema_20"]), 2)})
-        ema50.append({"time": t, "value": round(float(row["ema_50"]), 2)})
-        ema200.append({"time": t, "value": round(float(row["ema_200"]), 2)})
-        rsi_series.append({"time": t, "value": round(float(row["rsi_14"]), 2)})
-        volume_series.append(
-            {
-                "time": t,
-                "value": v,
-                "color": "#059669" if c >= o else "#DC2626",
-            }
-        )
+    chart_payload = _build_chart_payload(
+        df=df,
+        timeframe="1d",
+        label="Daily NSE OHLCV",
+        max_bars=180,
+        is_intraday=False,
+    )
 
     return round_nested_floats(
         {
             "symbol": clean_sym,
             "data_mode": data_mode,
             "setup": setup_payload,
-            "chart": {
-                "candles": candles,
-                "ema20": ema20,
-                "ema50": ema50,
-                "ema200": ema200,
-                "rsi": rsi_series,
-                "volume": volume_series,
-            },
+            "chart": chart_payload,
         }
     )

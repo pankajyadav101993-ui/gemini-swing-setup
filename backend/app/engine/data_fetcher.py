@@ -1,7 +1,9 @@
 """Live NSE data fetcher using yfinance (.NS, ^NSEI, ^INDIAVIX) and NSE Bhavcopy delivery %."""
 
+import calendar
 from datetime import datetime
 import json
+import time
 from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
@@ -32,6 +34,102 @@ _LATEST_LIVE_CACHE: Dict[str, Any] = {
     "vix_df": None,
     "stock_dfs": {},
 }
+
+_INTRADAY_CACHE: Dict[Tuple[str, str], Tuple[float, pd.DataFrame]] = {}
+_INTRADAY_TTL_SEC = 180.0
+
+TIMEFRAME_CONFIG: Dict[str, Dict[str, Any]] = {
+    "5m": {"interval": "5m", "period": "60d", "label": "5-Min NSE Intraday", "max_bars": 240, "intraday": True},
+    "15m": {"interval": "15m", "period": "60d", "label": "15-Min NSE Intraday", "max_bars": 220, "intraday": True},
+    "2h": {"interval": "60m", "period": "1y", "label": "2-Hour NSE Session", "max_bars": 200, "intraday": True},
+    "4h": {"interval": "60m", "period": "1y", "label": "4-Hour NSE Session", "max_bars": 180, "intraday": True},
+    "1d": {"interval": "1d", "period": "1y", "label": "Daily NSE OHLCV", "max_bars": 180, "intraday": False},
+}
+
+
+def _aggregate_nse_hours(df: pd.DataFrame, hours_per_bar: int) -> pd.DataFrame:
+    """Group 60m NSE bars into 2-hour or 4-hour IST trading session candles."""
+    ist_dt = df["ist_dt"]
+    mins_since_open = (ist_dt.dt.hour * 60 + ist_dt.dt.minute - 555).clip(lower=0)
+    bucket = mins_since_open // (hours_per_bar * 60)
+    trade_date = ist_dt.dt.strftime("%Y-%m-%d")
+
+    grouped = (
+        df.assign(trade_date=trade_date, bucket=bucket)
+        .groupby(["trade_date", "bucket"], sort=True, as_index=False)
+        .agg(
+            ist_dt=("ist_dt", "first"),
+            open=("open", "first"),
+            high=("high", "max"),
+            low=("low", "min"),
+            close=("close", "last"),
+            volume=("volume", "sum"),
+        )
+    )
+    return grouped
+
+
+def fetch_symbol_timeframe_df(symbol: str, timeframe: str = "1d") -> Tuple[Optional[pd.DataFrame], Dict[str, Any]]:
+    """Fetch OHLCV DataFrame for a stock in 5m, 15m, 2h, 4h, or 1d format."""
+    tf = timeframe.strip().lower()
+    if tf not in TIMEFRAME_CONFIG:
+        tf = "1d"
+    cfg = TIMEFRAME_CONFIG[tf]
+    clean_sym = symbol.strip().upper().replace(".NS", "")
+
+    if tf == "1d":
+        cached = _LATEST_LIVE_CACHE.get("stock_dfs", {}).get(clean_sym)
+        if cached is not None and not cached.empty:
+            return cached.copy(), cfg
+        fetched = _fetch_single_yfinance(clean_sym, period="1y")
+        return fetched, cfg
+
+    now = time.time()
+    cache_key = (clean_sym, tf)
+    if cache_key in _INTRADAY_CACHE:
+        ts, cached_df = _INTRADAY_CACHE[cache_key]
+        if now - ts <= _INTRADAY_TTL_SEC and not cached_df.empty:
+            return cached_df.copy(), cfg
+
+    ticker = clean_sym if clean_sym.startswith("^") else f"{clean_sym}.NS"
+    try:
+        hist = yf.Ticker(ticker).history(period=cfg["period"], interval=cfg["interval"], auto_adjust=True)
+        if hist is None or hist.empty:
+            return None, cfg
+        hist = hist.reset_index()
+        dt_col = "Datetime" if "Datetime" in hist.columns else ("Date" if "Date" in hist.columns else hist.columns[0])
+        dt_series = pd.to_datetime(hist[dt_col])
+        if dt_series.dt.tz is None:
+            dt_series = dt_series.dt.tz_localize(IST)
+        else:
+            dt_series = dt_series.dt.tz_convert(IST)
+
+        df = pd.DataFrame(
+            {
+                "ist_dt": dt_series,
+                "open": hist["Open"].astype(float),
+                "high": hist["High"].astype(float),
+                "low": hist["Low"].astype(float),
+                "close": hist["Close"].astype(float),
+                "volume": hist["Volume"].fillna(0).astype(float),
+            }
+        )
+        df = df[df["close"] > 0].dropna().sort_values("ist_dt").reset_index(drop=True)
+        if df.empty:
+            return None, cfg
+
+        if tf == "2h":
+            df = _aggregate_nse_hours(df, 2)
+        elif tf == "4h":
+            df = _aggregate_nse_hours(df, 4)
+
+        df["time"] = df["ist_dt"].apply(lambda d: int(calendar.timegm(d.tz_localize(None).timetuple())))
+        df["date"] = df["ist_dt"].dt.strftime("%Y-%m-%d %H:%M")
+        df = df.drop_duplicates(subset=["time"]).sort_values("time").reset_index(drop=True)
+        _INTRADAY_CACHE[cache_key] = (now, df.copy())
+        return df, cfg
+    except Exception:
+        return None, cfg
 
 
 def format_ist_timestamp(dt: Optional[datetime] = None) -> str:

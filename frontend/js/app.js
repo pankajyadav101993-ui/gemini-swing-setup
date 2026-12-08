@@ -2,7 +2,7 @@
  * Gemini Swing Setup — Light-Theme SPA Controller
  */
 
-import { renderStockCharts } from "./chart.js?v=20261208b";
+import { renderStockCharts } from "./chart.js?v=20261208c";
 import { openExecutionModal } from "./executionModal.js";
 import { badgeClassForStatus, escapeHtml, formatINR, formatPct, scoreColor } from "./formatters.js";
 import { renderMlLab } from "./mlLab.js";
@@ -29,6 +29,7 @@ const appState = {
   },
   portfolioTab: "all", // all | entered | watching | closed
   chartDestroy: null,
+  chartTimeframe: "1d",
   chartToggles: {
     ema20: true,
     ema50: true,
@@ -673,15 +674,24 @@ async function renderStockDetail(root, symbol) {
         <div class="card chart-card">
           <div class="chart-toolbar">
             <div>
-              <strong style="font-size:14px;">Daily NSE OHLCV &amp; Breakout Structure</strong>
-              <span style="font-size:12px;color:var(--text-muted);margin-left:8px;">180 Trading Sessions</span>
+              <strong id="chart-tf-title" style="font-size:14px;">Daily NSE OHLCV &amp; Breakout Structure</strong>
+              <span id="chart-tf-bars" style="font-size:12px;color:var(--text-muted);margin-left:8px;">${(payload.chart.candles || []).length} Bars</span>
             </div>
-            <div class="chart-toggles">
-              <button class="toggle-chip ${appState.chartToggles.ema20 ? "active" : ""}" data-toggle="ema20">20 EMA</button>
-              <button class="toggle-chip ${appState.chartToggles.ema50 ? "active" : ""}" data-toggle="ema50">50 EMA</button>
-              <button class="toggle-chip ${appState.chartToggles.ema200 ? "active" : ""}" data-toggle="ema200">200 EMA</button>
-              <button class="toggle-chip ${appState.chartToggles.levels ? "active" : ""}" data-toggle="levels">Pivot / SL / Targets</button>
-              <button class="toggle-chip ${appState.chartToggles.volumeProfile ? "active" : ""}" data-toggle="volumeProfile">Volume Profile (H)</button>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+              <div class="chart-toggles" id="chart-tf-group" aria-label="Chart timeframe">
+                <button class="toggle-chip" data-tf="5m">5m</button>
+                <button class="toggle-chip" data-tf="15m">15m</button>
+                <button class="toggle-chip" data-tf="2h">2h</button>
+                <button class="toggle-chip" data-tf="4h">4h</button>
+                <button class="toggle-chip active" data-tf="1d">1D</button>
+              </div>
+              <div class="chart-toggles">
+                <button class="toggle-chip ${appState.chartToggles.ema20 ? "active" : ""}" data-toggle="ema20">20 EMA</button>
+                <button class="toggle-chip ${appState.chartToggles.ema50 ? "active" : ""}" data-toggle="ema50">50 EMA</button>
+                <button class="toggle-chip ${appState.chartToggles.ema200 ? "active" : ""}" data-toggle="ema200">200 EMA</button>
+                <button class="toggle-chip ${appState.chartToggles.levels ? "active" : ""}" data-toggle="levels">Pivot / SL / Targets</button>
+                <button class="toggle-chip ${appState.chartToggles.volumeProfile ? "active" : ""}" data-toggle="volumeProfile">Volume Profile (H)</button>
+              </div>
             </div>
           </div>
           <div id="tv-price-chart" class="chart-box"></div>
@@ -736,6 +746,9 @@ async function renderStockDetail(root, symbol) {
     launchExecutionReview(s);
   });
 
+  const tfChartCache = { "1d": payload.chart };
+  let activeTf = "1d";
+
   const drawCharts = () => {
     if (appState.chartDestroy) {
       appState.chartDestroy();
@@ -743,11 +756,44 @@ async function renderStockDetail(root, symbol) {
     }
     const priceEl = root.querySelector("#tv-price-chart");
     const rsiEl = root.querySelector("#tv-rsi-chart");
+    const currentChart = tfChartCache[activeTf] || payload.chart;
     if (priceEl && rsiEl) {
-      appState.chartDestroy = renderStockCharts(priceEl, rsiEl, payload.chart, s, appState.chartToggles);
+      appState.chartDestroy = renderStockCharts(priceEl, rsiEl, currentChart, s, appState.chartToggles);
     }
   };
   drawCharts();
+
+  root.querySelectorAll("[data-tf]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const tf = btn.getAttribute("data-tf");
+      if (!tf || tf === activeTf) return;
+
+      root.querySelectorAll("[data-tf]").forEach((b) => b.classList.toggle("active", b === btn));
+      const titleEl = root.querySelector("#chart-tf-title");
+      const barsEl = root.querySelector("#chart-tf-bars");
+
+      if (!tfChartCache[tf]) {
+        if (barsEl) barsEl.textContent = "Loading...";
+        try {
+          const res = await apiFetch(`/api/stocks/${encodeURIComponent(s.symbol)}/chart?timeframe=${encodeURIComponent(tf)}`);
+          tfChartCache[tf] = res.chart;
+        } catch (err) {
+          showToast(`Could not load ${tf} chart: ${err.message}`);
+          root.querySelectorAll("[data-tf]").forEach((b) =>
+            b.classList.toggle("active", b.getAttribute("data-tf") === activeTf)
+          );
+          if (barsEl) barsEl.textContent = `${(tfChartCache[activeTf].candles || []).length} Bars`;
+          return;
+        }
+      }
+
+      activeTf = tf;
+      const chartObj = tfChartCache[tf];
+      if (titleEl) titleEl.textContent = `${chartObj.label || tf.toUpperCase()} & Breakout Structure`;
+      if (barsEl) barsEl.textContent = `${(chartObj.candles || []).length} Bars`;
+      drawCharts();
+    });
+  });
 
   root.querySelectorAll("[data-toggle]").forEach((btn) => {
     btn.addEventListener("click", () => {
