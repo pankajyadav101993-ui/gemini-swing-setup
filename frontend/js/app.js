@@ -2,7 +2,7 @@
  * Gemini Swing Setup — Light-Theme SPA Controller
  */
 
-import { renderStockCharts } from "./chart.js";
+import { renderStockCharts } from "./chart.js?v=20261208b";
 import { openExecutionModal } from "./executionModal.js";
 import { badgeClassForStatus, escapeHtml, formatINR, formatPct, scoreColor } from "./formatters.js";
 import { renderMlLab } from "./mlLab.js";
@@ -34,6 +34,7 @@ const appState = {
     ema50: true,
     ema200: true,
     levels: true,
+    volume: true,
   },
 };
 
@@ -679,10 +680,18 @@ async function renderStockDetail(root, symbol) {
               <button class="toggle-chip ${appState.chartToggles.ema20 ? "active" : ""}" data-toggle="ema20">20 EMA</button>
               <button class="toggle-chip ${appState.chartToggles.ema50 ? "active" : ""}" data-toggle="ema50">50 EMA</button>
               <button class="toggle-chip ${appState.chartToggles.ema200 ? "active" : ""}" data-toggle="ema200">200 EMA</button>
+              <button class="toggle-chip ${appState.chartToggles.volume ? "active" : ""}" data-toggle="volume">Volume</button>
               <button class="toggle-chip ${appState.chartToggles.levels ? "active" : ""}" data-toggle="levels">Pivot / SL / Targets</button>
             </div>
           </div>
           <div id="tv-price-chart" class="chart-box"></div>
+          <div id="tv-vol-wrap" style="${appState.chartToggles.volume ? "" : "display:none;"}">
+            <div style="font-size:11px;font-weight:700;color:var(--text-muted);margin-top:10px;text-transform:uppercase;display:flex;justify-content:space-between;align-items:center;">
+              <span>Volume &amp; 20-DMA Average</span>
+              <span class="num">Latest: ${Number(s.volume_ratio || 0).toFixed(2)}x 20-DMA</span>
+            </div>
+            <div id="tv-vol-chart" class="vol-box"></div>
+          </div>
           <div style="font-size:11px;font-weight:700;color:var(--text-muted);margin-top:10px;text-transform:uppercase;">RSI (14) Momentum Oscillator (Sweet Spot 55–72)</div>
           <div id="tv-rsi-chart" class="rsi-box"></div>
         </div>
@@ -740,9 +749,14 @@ async function renderStockDetail(root, symbol) {
       appState.chartDestroy = null;
     }
     const priceEl = root.querySelector("#tv-price-chart");
+    const volWrap = root.querySelector("#tv-vol-wrap");
+    const volEl = root.querySelector("#tv-vol-chart");
     const rsiEl = root.querySelector("#tv-rsi-chart");
+    if (volWrap) {
+      volWrap.style.display = appState.chartToggles.volume ? "" : "none";
+    }
     if (priceEl && rsiEl) {
-      appState.chartDestroy = renderStockCharts(priceEl, rsiEl, payload.chart, s, appState.chartToggles);
+      appState.chartDestroy = renderStockCharts(priceEl, rsiEl, payload.chart, s, appState.chartToggles, volEl);
     }
   };
   drawCharts();

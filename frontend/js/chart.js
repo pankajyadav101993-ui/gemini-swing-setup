@@ -2,7 +2,7 @@
  * TradingView Lightweight Charts (Strictly Light Theme) with EMA, Pivot/SL/Target & RSI panes.
  */
 
-export function renderStockCharts(priceContainer, rsiContainer, chartData, setup, toggles) {
+export function renderStockCharts(priceContainer, rsiContainer, chartData, setup, toggles, volContainer = null) {
   const LWC = window.LightweightCharts;
   if (!LWC) {
     priceContainer.innerHTML = '<div style="padding:24px;color:#DC2626;">Chart library failed to load.</div>';
@@ -10,6 +10,7 @@ export function renderStockCharts(priceContainer, rsiContainer, chartData, setup
   }
 
   priceContainer.innerHTML = "";
+  if (volContainer) volContainer.innerHTML = "";
   rsiContainer.innerHTML = "";
 
   const commonOptions = {
@@ -52,21 +53,25 @@ export function renderStockCharts(priceContainer, rsiContainer, chartData, setup
   });
   candleSeries.setData(chartData.candles);
 
-  // Volume Histogram in bottom 20% of price chart
-  const volSeries = priceChart.addHistogramSeries({
-    priceFormat: { type: "volume" },
-    priceScaleId: "vol",
-  });
-  priceChart.priceScale("vol").applyOptions({
-    scaleMargins: { top: 0.80, bottom: 0.0 },
-  });
-  volSeries.setData(
-    chartData.volume.map((v) => ({
-      time: v.time,
-      value: v.value,
-      color: v.color === "#059669" ? "rgba(5, 150, 105, 0.25)" : "rgba(220, 38, 38, 0.25)",
-    }))
-  );
+  const showVolPane = Boolean(volContainer && toggles.volume !== false);
+  let volChart = null;
+  if (!showVolPane && toggles.volume !== false) {
+    // Fallback overlay when no dedicated volume container is provided
+    const volSeries = priceChart.addHistogramSeries({
+      priceFormat: { type: "volume" },
+      priceScaleId: "vol",
+    });
+    priceChart.priceScale("vol").applyOptions({
+      scaleMargins: { top: 0.80, bottom: 0.0 },
+    });
+    volSeries.setData(
+      (chartData.volume || []).map((v) => ({
+        time: v.time,
+        value: v.value,
+        color: v.color === "#059669" ? "rgba(5, 150, 105, 0.35)" : "rgba(220, 38, 38, 0.35)",
+      }))
+    );
+  }
 
   // Toggleable EMAs
   if (toggles.ema20) {
@@ -126,6 +131,41 @@ export function renderStockCharts(priceContainer, rsiContainer, chartData, setup
     }
   }
 
+  // Dedicated Volume & 20-DMA Sub-Chart
+  if (showVolPane) {
+    volChart = LWC.createChart(volContainer, {
+      ...commonOptions,
+      width: volContainer.clientWidth || 760,
+      height: volContainer.clientHeight || 130,
+    });
+    const volBars = volChart.addHistogramSeries({
+      priceFormat: { type: "volume" },
+    });
+    const rawVol = chartData.volume || [];
+    volBars.setData(
+      rawVol.map((v) => ({
+        time: v.time,
+        value: v.value,
+        color: v.color === "#059669" ? "rgba(5, 150, 105, 0.72)" : "rgba(220, 38, 38, 0.72)",
+      }))
+    );
+    const volAvg20 = [];
+    let rollingSum = 0;
+    for (let i = 0; i < rawVol.length; i++) {
+      rollingSum += Number(rawVol[i].value || 0);
+      if (i >= 20) rollingSum -= Number(rawVol[i - 20].value || 0);
+      const denom = Math.min(i + 1, 20);
+      volAvg20.push({ time: rawVol[i].time, value: Math.round(rollingSum / denom) });
+    }
+    const volAvgLine = volChart.addLineSeries({
+      color: "#2563EB",
+      lineWidth: 1.5,
+      title: "20-DMA Vol",
+      priceFormat: { type: "volume" },
+    });
+    volAvgLine.setData(volAvg20);
+  }
+
   // RSI(14) Sub-Chart
   const rsiChart = LWC.createChart(rsiContainer, {
     ...commonOptions,
@@ -143,32 +183,33 @@ export function renderStockCharts(priceContainer, rsiContainer, chartData, setup
   rsiSeries.createPriceLine({ price: 55, color: "#059669", lineWidth: 1, lineStyle: LWC.LineStyle.Dashed, title: "55" });
 
   // Fit last ~90 bars cleanly and synchronize time scales
+  const allCharts = [priceChart, ...(volChart ? [volChart] : []), rsiChart];
   const totalBars = chartData.candles.length;
   if (totalBars > 95) {
-    priceChart.timeScale().setVisibleLogicalRange({ from: totalBars - 95, to: totalBars + 4 });
-    rsiChart.timeScale().setVisibleLogicalRange({ from: totalBars - 95, to: totalBars + 4 });
+    const initialRange = { from: totalBars - 95, to: totalBars + 4 };
+    allCharts.forEach((ch) => ch.timeScale().setVisibleLogicalRange(initialRange));
   } else {
-    priceChart.timeScale().fitContent();
-    rsiChart.timeScale().fitContent();
+    allCharts.forEach((ch) => ch.timeScale().fitContent());
   }
 
   let syncing = false;
-  priceChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
-    if (syncing || !range) return;
-    syncing = true;
-    rsiChart.timeScale().setVisibleLogicalRange(range);
-    syncing = false;
-  });
-  rsiChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
-    if (syncing || !range) return;
-    syncing = true;
-    priceChart.timeScale().setVisibleLogicalRange(range);
-    syncing = false;
+  allCharts.forEach((src) => {
+    src.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+      if (syncing || !range) return;
+      syncing = true;
+      allCharts.forEach((dst) => {
+        if (dst !== src) dst.timeScale().setVisibleLogicalRange(range);
+      });
+      syncing = false;
+    });
   });
 
   const ro = new ResizeObserver(() => {
     if (priceContainer.clientWidth > 0) {
       priceChart.applyOptions({ width: priceContainer.clientWidth });
+      if (volChart && volContainer) {
+        volChart.applyOptions({ width: volContainer.clientWidth || priceContainer.clientWidth });
+      }
       rsiChart.applyOptions({ width: rsiContainer.clientWidth });
     }
   });
@@ -176,7 +217,6 @@ export function renderStockCharts(priceContainer, rsiContainer, chartData, setup
 
   return () => {
     ro.disconnect();
-    priceChart.remove();
-    rsiChart.remove();
+    allCharts.forEach((ch) => ch.remove());
   };
 }
