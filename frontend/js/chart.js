@@ -2,7 +2,7 @@
  * TradingView Lightweight Charts (Strictly Light Theme) with EMA, Pivot/SL/Target & RSI panes.
  */
 
-export function renderStockCharts(priceContainer, rsiContainer, chartData, setup, toggles, volContainer = null) {
+export function renderStockCharts(priceContainer, rsiContainer, chartData, setup, toggles) {
   const LWC = window.LightweightCharts;
   if (!LWC) {
     priceContainer.innerHTML = '<div style="padding:24px;color:#DC2626;">Chart library failed to load.</div>';
@@ -10,8 +10,8 @@ export function renderStockCharts(priceContainer, rsiContainer, chartData, setup
   }
 
   priceContainer.innerHTML = "";
-  if (volContainer) volContainer.innerHTML = "";
   rsiContainer.innerHTML = "";
+  priceContainer.style.position = "relative";
 
   const commonOptions = {
     layout: {
@@ -53,25 +53,21 @@ export function renderStockCharts(priceContainer, rsiContainer, chartData, setup
   });
   candleSeries.setData(chartData.candles);
 
-  const showVolPane = Boolean(volContainer && toggles.volume !== false);
-  let volChart = null;
-  if (!showVolPane && toggles.volume !== false) {
-    // Fallback overlay when no dedicated volume container is provided
-    const volSeries = priceChart.addHistogramSeries({
-      priceFormat: { type: "volume" },
-      priceScaleId: "vol",
-    });
-    priceChart.priceScale("vol").applyOptions({
-      scaleMargins: { top: 0.80, bottom: 0.0 },
-    });
-    volSeries.setData(
-      (chartData.volume || []).map((v) => ({
-        time: v.time,
-        value: v.value,
-        color: v.color === "#059669" ? "rgba(5, 150, 105, 0.35)" : "rgba(220, 38, 38, 0.35)",
-      }))
-    );
-  }
+  // Volume Histogram in bottom 20% of price chart
+  const volSeries = priceChart.addHistogramSeries({
+    priceFormat: { type: "volume" },
+    priceScaleId: "vol",
+  });
+  priceChart.priceScale("vol").applyOptions({
+    scaleMargins: { top: 0.80, bottom: 0.0 },
+  });
+  volSeries.setData(
+    chartData.volume.map((v) => ({
+      time: v.time,
+      value: v.value,
+      color: v.color === "#059669" ? "rgba(5, 150, 105, 0.25)" : "rgba(220, 38, 38, 0.25)",
+    }))
+  );
 
   // Toggleable EMAs
   if (toggles.ema20) {
@@ -131,41 +127,6 @@ export function renderStockCharts(priceContainer, rsiContainer, chartData, setup
     }
   }
 
-  // Dedicated Volume & 20-DMA Sub-Chart
-  if (showVolPane) {
-    volChart = LWC.createChart(volContainer, {
-      ...commonOptions,
-      width: volContainer.clientWidth || 760,
-      height: volContainer.clientHeight || 130,
-    });
-    const volBars = volChart.addHistogramSeries({
-      priceFormat: { type: "volume" },
-    });
-    const rawVol = chartData.volume || [];
-    volBars.setData(
-      rawVol.map((v) => ({
-        time: v.time,
-        value: v.value,
-        color: v.color === "#059669" ? "rgba(5, 150, 105, 0.72)" : "rgba(220, 38, 38, 0.72)",
-      }))
-    );
-    const volAvg20 = [];
-    let rollingSum = 0;
-    for (let i = 0; i < rawVol.length; i++) {
-      rollingSum += Number(rawVol[i].value || 0);
-      if (i >= 20) rollingSum -= Number(rawVol[i - 20].value || 0);
-      const denom = Math.min(i + 1, 20);
-      volAvg20.push({ time: rawVol[i].time, value: Math.round(rollingSum / denom) });
-    }
-    const volAvgLine = volChart.addLineSeries({
-      color: "#2563EB",
-      lineWidth: 1.5,
-      title: "20-DMA Vol",
-      priceFormat: { type: "volume" },
-    });
-    volAvgLine.setData(volAvg20);
-  }
-
   // RSI(14) Sub-Chart
   const rsiChart = LWC.createChart(rsiContainer, {
     ...commonOptions,
@@ -183,40 +144,184 @@ export function renderStockCharts(priceContainer, rsiContainer, chartData, setup
   rsiSeries.createPriceLine({ price: 55, color: "#059669", lineWidth: 1, lineStyle: LWC.LineStyle.Dashed, title: "55" });
 
   // Fit last ~90 bars cleanly and synchronize time scales
-  const allCharts = [priceChart, ...(volChart ? [volChart] : []), rsiChart];
   const totalBars = chartData.candles.length;
   if (totalBars > 95) {
-    const initialRange = { from: totalBars - 95, to: totalBars + 4 };
-    allCharts.forEach((ch) => ch.timeScale().setVisibleLogicalRange(initialRange));
+    priceChart.timeScale().setVisibleLogicalRange({ from: totalBars - 95, to: totalBars + 4 });
+    rsiChart.timeScale().setVisibleLogicalRange({ from: totalBars - 95, to: totalBars + 4 });
   } else {
-    allCharts.forEach((ch) => ch.timeScale().fitContent());
+    priceChart.timeScale().fitContent();
+    rsiChart.timeScale().fitContent();
   }
 
   let syncing = false;
-  allCharts.forEach((src) => {
-    src.timeScale().subscribeVisibleLogicalRangeChange((range) => {
-      if (syncing || !range) return;
-      syncing = true;
-      allCharts.forEach((dst) => {
-        if (dst !== src) dst.timeScale().setVisibleLogicalRange(range);
-      });
-      syncing = false;
+  let rafId = null;
+
+  // Horizontal Volume-at-Price (Volume Profile) overlay aligned to price scale
+  const vpCanvas = document.createElement("canvas");
+  vpCanvas.style.cssText =
+    "position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:2;";
+  priceContainer.appendChild(vpCanvas);
+
+  const volByTime = new Map((chartData.volume || []).map((v) => [v.time, Number(v.value || 0)]));
+
+  function drawVolumeProfile() {
+    const width = priceContainer.clientWidth || 760;
+    const height = priceContainer.clientHeight || 390;
+    const dpr = window.devicePixelRatio || 1;
+    vpCanvas.width = Math.max(1, Math.round(width * dpr));
+    vpCanvas.height = Math.max(1, Math.round(height * dpr));
+
+    const ctx = vpCanvas.getContext("2d");
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+
+    if (toggles.volumeProfile === false || !chartData.candles || !chartData.candles.length) {
+      return;
+    }
+
+    const candles = chartData.candles;
+    const visRange = priceChart.timeScale().getVisibleLogicalRange();
+    let fromIdx = visRange ? Math.max(0, Math.floor(visRange.from)) : 0;
+    let toIdx = visRange ? Math.min(candles.length - 1, Math.ceil(visRange.to)) : candles.length - 1;
+    if (toIdx < fromIdx) {
+      fromIdx = 0;
+      toIdx = candles.length - 1;
+    }
+
+    let minLow = Infinity;
+    let maxHigh = -Infinity;
+    for (let i = fromIdx; i <= toIdx; i++) {
+      const c = candles[i];
+      if (c.low < minLow) minLow = c.low;
+      if (c.high > maxHigh) maxHigh = c.high;
+    }
+    if (!Number.isFinite(minLow) || !Number.isFinite(maxHigh) || maxHigh <= minLow) return;
+
+    const numBins = 26;
+    const step = (maxHigh - minLow) / numBins;
+    const bins = Array.from({ length: numBins }, () => ({ up: 0, down: 0, total: 0 }));
+
+    for (let i = fromIdx; i <= toIdx; i++) {
+      const c = candles[i];
+      const vol = volByTime.get(c.time) || 0;
+      if (vol <= 0) continue;
+      const isUp = c.close >= c.open;
+      const bStart = Math.max(0, Math.min(numBins - 1, Math.floor((c.low - minLow) / step)));
+      const bEnd = Math.max(bStart, Math.min(numBins - 1, Math.floor((c.high - minLow) / step)));
+      const span = bEnd - bStart + 1;
+      const share = vol / span;
+      for (let b = bStart; b <= bEnd; b++) {
+        if (isUp) bins[b].up += share;
+        else bins[b].down += share;
+        bins[b].total += share;
+      }
+    }
+
+    let maxBinVol = 0;
+    let pocIdx = -1;
+    for (let b = 0; b < numBins; b++) {
+      if (bins[b].total > maxBinVol) {
+        maxBinVol = bins[b].total;
+        pocIdx = b;
+      }
+    }
+    if (maxBinVol <= 0) return;
+
+    const rightAxisWidth = priceChart.priceScale("right").width() || 64;
+    const plotRight = Math.max(100, width - rightAxisWidth - 2);
+    const maxBarWidth = Math.min(130, plotRight * 0.24);
+    const plotBottom = Math.max(40, height - 28);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, plotRight, plotBottom);
+    ctx.clip();
+
+    for (let b = 0; b < numBins; b++) {
+      const bin = bins[b];
+      if (bin.total <= 0) continue;
+      const pLow = minLow + b * step;
+      const pHigh = pLow + step;
+      const yTop = candleSeries.priceToCoordinate(pHigh);
+      const yBot = candleSeries.priceToCoordinate(pLow);
+      if (yTop === null || yBot === null) continue;
+
+      const barY = Math.min(yTop, yBot) + 1;
+      const barH = Math.max(2, Math.abs(yBot - yTop) - 2);
+      const totalW = Math.max(2, (bin.total / maxBinVol) * maxBarWidth);
+      const upW = totalW * (bin.up / bin.total);
+      const downW = totalW - upW;
+      const startX = plotRight - totalW;
+
+      if (downW > 0) {
+        ctx.fillStyle = b === pocIdx ? "rgba(220, 38, 38, 0.36)" : "rgba(220, 38, 38, 0.20)";
+        ctx.fillRect(startX, barY, downW, barH);
+      }
+      if (upW > 0) {
+        ctx.fillStyle = b === pocIdx ? "rgba(5, 150, 105, 0.40)" : "rgba(5, 150, 105, 0.24)";
+        ctx.fillRect(startX + downW, barY, upW, barH);
+      }
+
+      if (b === pocIdx) {
+        ctx.strokeStyle = "rgba(37, 99, 235, 0.85)";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(startX + 0.5, barY + 0.5, Math.max(1, totalW - 1), Math.max(1, barH - 1));
+        const pocPrice = ((pLow + pHigh) / 2).toFixed(1);
+        ctx.font = "600 10px 'JetBrains Mono', ui-monospace, monospace";
+        ctx.fillStyle = "#1D4ED8";
+        ctx.textAlign = "right";
+        ctx.textBaseline = "middle";
+        ctx.fillText(`POC ₹${pocPrice}`, startX - 5, barY + barH / 2);
+      }
+    }
+
+    ctx.restore();
+  }
+
+  function scheduleVolumeProfile() {
+    if (rafId !== null) cancelAnimationFrame(rafId);
+    rafId = requestAnimationFrame(() => {
+      rafId = null;
+      drawVolumeProfile();
     });
+  }
+
+  scheduleVolumeProfile();
+
+  priceChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+    scheduleVolumeProfile();
+    if (syncing || !range) return;
+    syncing = true;
+    rsiChart.timeScale().setVisibleLogicalRange(range);
+    syncing = false;
   });
+  rsiChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+    if (syncing || !range) return;
+    syncing = true;
+    priceChart.timeScale().setVisibleLogicalRange(range);
+    syncing = false;
+  });
+
+  const onInteract = () => scheduleVolumeProfile();
+  priceContainer.addEventListener("wheel", onInteract, { passive: true });
+  priceContainer.addEventListener("pointerup", onInteract, { passive: true });
 
   const ro = new ResizeObserver(() => {
     if (priceContainer.clientWidth > 0) {
       priceChart.applyOptions({ width: priceContainer.clientWidth });
-      if (volChart && volContainer) {
-        volChart.applyOptions({ width: volContainer.clientWidth || priceContainer.clientWidth });
-      }
       rsiChart.applyOptions({ width: rsiContainer.clientWidth });
+      scheduleVolumeProfile();
     }
   });
   ro.observe(priceContainer);
 
   return () => {
+    if (rafId !== null) cancelAnimationFrame(rafId);
+    priceContainer.removeEventListener("wheel", onInteract);
+    priceContainer.removeEventListener("pointerup", onInteract);
     ro.disconnect();
-    allCharts.forEach((ch) => ch.remove());
+    priceChart.remove();
+    rsiChart.remove();
   };
 }
