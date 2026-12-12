@@ -44,11 +44,14 @@ def evaluate_forward_outcome(
 
     risk = max(entry_ref - stop_loss, entry_ref * 0.015)
     t1_level = entry_ref + 2.0 * risk
+    be_trigger = entry_ref + 1.0 * risk
 
     end_idx = min(n - 1, trigger_idx + horizon)
     bars_tracked = end_idx - trigger_idx
     mfe_r = 0.0
     mae_r = 0.0
+    active_stop = stop_loss
+    breakeven_armed = False
 
     for j in range(trigger_idx + 1, end_idx + 1):
         bar_h = float(df.loc[j, "high"])
@@ -56,7 +59,17 @@ def evaluate_forward_outcome(
         mfe_r = max(mfe_r, (bar_h - entry_ref) / risk)
         mae_r = min(mae_r, (bar_l - entry_ref) / risk)
 
-        if bar_l <= stop_loss:
+        if bar_l <= active_stop:
+            if breakeven_armed:
+                return {
+                    "bars_tracked": j - trigger_idx,
+                    "outcome_status": "BREAKEVEN_STOP",
+                    "is_win": False,
+                    "realized_r": 0.0,
+                    "return_pct": 0.0,
+                    "mfe_r": round(mfe_r, 2),
+                    "mae_r": round(mae_r, 2),
+                }
             ret_pct = ((stop_loss - entry_ref) / entry_ref) * 100.0
             return {
                 "bars_tracked": j - trigger_idx,
@@ -78,6 +91,10 @@ def evaluate_forward_outcome(
                 "mfe_r": round(max(mfe_r, 2.0), 2),
                 "mae_r": round(mae_r, 2),
             }
+        # Trail SL to breakeven for subsequent bars once +1.0R is reached
+        if (not breakeven_armed) and bar_h >= be_trigger:
+            breakeven_armed = True
+            active_stop = entry_ref
 
     last_close = float(df.loc[end_idx, "close"])
     realized_r = (last_close - entry_ref) / risk

@@ -239,12 +239,13 @@ def evaluate_anti_trap(
     entry_zone_low = pivot
     entry_zone_high = pivot + 0.5 * atr_14
 
-    atr_stop = pivot - 1.2 * atr_14
+    atr_stop = pivot - 1.5 * atr_14
     struct_stop = min(float(t_row["low"]), float(candidate.swing_low)) * 0.997
-    # Tighter of ATR stop or structural swing low (i.e. higher price = smaller risk), guarded < pivot
+    # Tighter of ATR stop or structural swing low, with >= 5% noise cushion below pivot
     tighter_stop = max(atr_stop, struct_stop)
-    if tighter_stop >= pivot * 0.992:
-        tighter_stop = min(atr_stop, pivot * 0.965)
+    max_allowed_stop = pivot * 0.95
+    if tighter_stop > max_allowed_stop:
+        tighter_stop = min(atr_stop, max_allowed_stop)
     stop_loss = max(1.0, tighter_stop)
 
     risk_per_share = max(entry_zone_low - stop_loss, cur_close * 0.01)
@@ -260,7 +261,7 @@ def evaluate_anti_trap(
     primary_trap_type: Optional[str] = None
 
     # Gate 1: Closing & Candle Strength
-    max_wick = float(config.get("max_upper_wick_pct", 35.0))
+    max_wick = float(config.get("max_upper_wick_pct", 18.0))
     g1_close_ok = close_pos >= 0.70
     g1_wick_ok = upper_wick_pct < max_wick
     g1_pivot_close_ok = t_close >= pivot * 0.998
@@ -288,8 +289,8 @@ def evaluate_anti_trap(
     )
 
     # Gate 2: Volume & NSE Delivery %
-    base_vol_mult = float(config.get("min_volume_mult", 1.5))
-    req_vol_mult = max(base_vol_mult, 2.0) if market_regime in ("Choppy", "Bearish") else base_vol_mult
+    base_vol_mult = float(config.get("min_volume_mult", 2.0))
+    req_vol_mult = max(base_vol_mult, 2.0)
     min_deliv = float(config.get("min_delivery_pct", 35.0))
 
     vol_ok = vol_ratio >= req_vol_mult
@@ -415,14 +416,10 @@ def evaluate_anti_trap(
         g5_status = "WARN"
         g5_reason = "Choppy market regime — tightened breakout volume filter to >= 2.0x 20-DMA."
     else:
-        if rs_20 >= 5.0 and vol_ratio >= 2.0:
-            g5_status = "WARN"
-            g5_reason = "Bearish Market Regime Caution — allowed only via exceptional RS & >= 2.0x volume."
-        else:
-            g5_status = "FAIL"
-            g5_reason = "Bearish Market Regime Caution — broad weakness without >5% RS leadership."
-            rejection_reasons.append("Bearish Market Regime Caution")
-            primary_trap_type = primary_trap_type or "Bearish Regime Whipsaw"
+        g5_status = "FAIL"
+        g5_reason = "Bearish Market Regime Pause — new long swing entries blocked until Nifty reclaims 20/50 EMAs."
+        rejection_reasons.append("Bearish Market Regime Pause")
+        primary_trap_type = primary_trap_type or "Bearish Regime Whipsaw"
 
     gates.append(
         {
@@ -555,7 +552,7 @@ def evaluate_anti_trap(
 
     # 6. Momentum health (10 pts)
     if g7_status == "PASS":
-        mom_pts = 9.5 if 58.0 <= rsi_14 <= 69.0 else 8.5
+        mom_pts = 9.5 if 58.0 <= rsi_14 <= 66.0 else 7.5
     elif g7_status == "WARN":
         mom_pts = 6.5
     else:
@@ -565,7 +562,7 @@ def evaluate_anti_trap(
     quality_score = min(100.0, max(0.0, quality_score))
 
     hard_failures = [g for g in gates if g["status"] == "FAIL"]
-    is_qualified = (len(hard_failures) == 0) and (quality_score >= 65.0)
+    is_qualified = (len(hard_failures) == 0) and (quality_score >= 70.0)
 
     if is_qualified and quality_score >= 80.0:
         classification = "High Conviction"
@@ -574,8 +571,8 @@ def evaluate_anti_trap(
     else:
         classification = "Trap / Rejected"
         if not primary_trap_type:
-            primary_trap_type = "Low Quality Score (<65)"
-            rejection_reasons.append(f"Quality Score {quality_score:.1f} below 65 threshold")
+            primary_trap_type = "Low Quality Score (<70)"
+            rejection_reasons.append(f"Quality Score {quality_score:.1f} below 70 threshold")
 
     # Normalized RS Rating (0-99 style relative score)
     rs_rating = min(99.0, max(10.0, 50.0 + rs_20 * 2.2 + rs_60 * 1.1))
