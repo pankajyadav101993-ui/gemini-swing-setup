@@ -38,6 +38,29 @@ _LATEST_LIVE_CACHE: Dict[str, Any] = {
 _INTRADAY_CACHE: Dict[Tuple[str, str], Tuple[float, pd.DataFrame]] = {}
 _INTRADAY_TTL_SEC = 180.0
 
+SECTORAL_INDICES: List[Dict[str, Any]] = [
+    {"symbol": "^NSEI", "name": "Nifty 50", "short_name": "NIFTY 50", "is_benchmark": True},
+    {"symbol": "^NSEBANK", "name": "Nifty Bank", "short_name": "BANK", "is_benchmark": False},
+    {"symbol": "^CNXIT", "name": "Nifty IT", "short_name": "IT", "is_benchmark": False},
+    {"symbol": "^CNXAUTO", "name": "Nifty Auto", "short_name": "AUTO", "is_benchmark": False},
+    {"symbol": "^CNXPHARMA", "name": "Nifty Pharma", "short_name": "PHARMA", "is_benchmark": False},
+    {"symbol": "^CNXFMCG", "name": "Nifty FMCG", "short_name": "FMCG", "is_benchmark": False},
+    {"symbol": "^CNXMETAL", "name": "Nifty Metal", "short_name": "METAL", "is_benchmark": False},
+    {"symbol": "^CNXREALTY", "name": "Nifty Realty", "short_name": "REALTY", "is_benchmark": False},
+    {"symbol": "^CNXENERGY", "name": "Nifty Energy", "short_name": "ENERGY", "is_benchmark": False},
+    {"symbol": "^CNXPSUBANK", "name": "Nifty PSU Bank", "short_name": "PSU BANK", "is_benchmark": False},
+    {"symbol": "^CNXINFRA", "name": "Nifty Infra", "short_name": "INFRA", "is_benchmark": False},
+]
+SECTORAL_INDEX_SYMBOLS = {item["symbol"] for item in SECTORAL_INDICES}
+
+_SECTORAL_CACHE: Dict[str, Any] = {
+    "ts": 0.0,
+    "dfs": {},
+    "items": [],
+    "synced_at_ist": "",
+}
+_SECTORAL_TTL_SEC = 300.0
+
 TIMEFRAME_CONFIG: Dict[str, Dict[str, Any]] = {
     "5m": {"interval": "5m", "period": "60d", "label": "5-Min NSE Intraday", "max_bars": 240, "intraday": True},
     "15m": {"interval": "15m", "period": "60d", "label": "15-Min NSE Intraday", "max_bars": 220, "intraday": True},
@@ -81,6 +104,9 @@ def fetch_symbol_timeframe_df(symbol: str, timeframe: str = "1d") -> Tuple[Optio
         cached = _LATEST_LIVE_CACHE.get("stock_dfs", {}).get(clean_sym)
         if cached is not None and not cached.empty:
             return cached.copy(), cfg
+        idx_cached = _SECTORAL_CACHE.get("dfs", {}).get(clean_sym)
+        if idx_cached is not None and not idx_cached.empty:
+            return idx_cached.copy(), cfg
         fetched = _fetch_single_yfinance(clean_sym, period="1y")
         return fetched, cfg
 
@@ -130,6 +156,71 @@ def fetch_symbol_timeframe_df(symbol: str, timeframe: str = "1d") -> Tuple[Optio
         return df, cfg
     except Exception:
         return None, cfg
+
+
+def fetch_sectoral_indices_dfs(force_refresh: bool = False) -> Tuple[Dict[str, pd.DataFrame], str]:
+    """Batch-fetch 1y daily OHLCV for verified NSE benchmark & sectoral indices."""
+    now = time.time()
+    if (
+        not force_refresh
+        and _SECTORAL_CACHE.get("dfs")
+        and (now - float(_SECTORAL_CACHE.get("ts", 0.0)) <= _SECTORAL_TTL_SEC)
+    ):
+        return _SECTORAL_CACHE["dfs"], str(_SECTORAL_CACHE.get("synced_at_ist", ""))
+
+    symbols = [item["symbol"] for item in SECTORAL_INDICES]
+    out_dfs: Dict[str, pd.DataFrame] = {}
+
+    try:
+        batch = yf.download(
+            tickers=symbols,
+            period="1y",
+            interval="1d",
+            group_by="ticker",
+            auto_adjust=True,
+            threads=True,
+            progress=False,
+            timeout=25,
+        )
+        if batch is not None and not batch.empty:
+            for sym in symbols:
+                try:
+                    sub = batch[sym] if sym in batch.columns.get_level_values(0) else None
+                    if sub is None or sub.empty:
+                        continue
+                    sub = sub.dropna(subset=["Close"]).reset_index()
+                    date_col = "Date" if "Date" in sub.columns else sub.columns[0]
+                    df = pd.DataFrame(
+                        {
+                            "date": pd.to_datetime(sub[date_col]).dt.strftime("%Y-%m-%d"),
+                            "open": sub["Open"].astype(float),
+                            "high": sub["High"].astype(float),
+                            "low": sub["Low"].astype(float),
+                            "close": sub["Close"].astype(float),
+                            "volume": sub["Volume"].fillna(0).astype(float),
+                        }
+                    )
+                    df = df[df["close"] > 0].dropna().reset_index(drop=True)
+                    if len(df) >= 20:
+                        out_dfs[sym] = df
+                except Exception:
+                    continue
+    except Exception:
+        pass
+
+    # Fallback for any missing individual index
+    for sym in symbols:
+        if sym not in out_dfs:
+            df = _fetch_single_yfinance(sym, period="1y")
+            if df is not None and not df.empty:
+                out_dfs[sym] = df
+
+    synced_at = format_ist_timestamp()
+    if out_dfs:
+        _SECTORAL_CACHE["ts"] = now
+        _SECTORAL_CACHE["dfs"] = out_dfs
+        _SECTORAL_CACHE["synced_at_ist"] = synced_at
+    return out_dfs, synced_at
 
 
 def format_ist_timestamp(dt: Optional[datetime] = None) -> str:

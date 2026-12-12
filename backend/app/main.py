@@ -112,6 +112,11 @@ def page_ml_lab():
     return _serve_spa()
 
 
+@app.get("/index")
+def page_index():
+    return _serve_spa()
+
+
 @app.get("/stock/{symbol}")
 def page_stock_detail(symbol: str):
     return _serve_spa()

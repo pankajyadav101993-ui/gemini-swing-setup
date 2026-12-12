@@ -5,6 +5,7 @@
 import { renderStockCharts } from "./chart.js?v=20261208c";
 import { openExecutionModal } from "./executionModal.js";
 import { badgeClassForStatus, escapeHtml, formatINR, formatPct, scoreColor } from "./formatters.js";
+import { renderIndexPage } from "./indexPage.js?v=20261212";
 import { renderMlLab } from "./mlLab.js";
 import { bindPositionCalculator } from "./positionCalc.js";
 import { openVixDetailsModal } from "./vixModal.js?v=20261208";
@@ -1359,6 +1360,16 @@ async function renderRoute() {
       await renderWatchlist(root);
     } else if (pathname === "/lab") {
       await renderMlLab(root, { apiFetch, navigateTo, showToast });
+    } else if (pathname === "/index") {
+      await renderIndexPage(root, {
+        apiFetch,
+        showToast,
+        chartToggles: appState.chartToggles,
+        onSetChartDestroy: (fn) => {
+          if (appState.chartDestroy) appState.chartDestroy();
+          appState.chartDestroy = fn;
+        },
+      });
     } else if (pathname === "/settings") {
       await renderSettings(root);
     } else if (pathname.startsWith("/stock/")) {

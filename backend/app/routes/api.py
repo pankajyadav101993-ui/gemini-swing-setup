@@ -8,7 +8,15 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.database import get_db
-from app.engine.data_fetcher import _LATEST_LIVE_CACHE, _fetch_single_yfinance, load_symbol_universe
+from app.engine.data_fetcher import (
+    SECTORAL_INDICES,
+    SECTORAL_INDEX_SYMBOLS,
+    _LATEST_LIVE_CACHE,
+    _fetch_single_yfinance,
+    fetch_sectoral_indices_dfs,
+    load_symbol_universe,
+)
+from app.engine.indicators import compute_ema, compute_rsi
 from app.engine.scanner import (
     config_to_dict,
     get_latest_scan_run,
@@ -441,6 +449,101 @@ def get_stock_chart_timeframe(
         raise HTTPException(
             status_code=404,
             detail=f"Chart data unavailable for '{symbol}' at timeframe '{timeframe}'",
+        )
+    return round_nested_floats(payload)
+
+
+@router.get("/indices/sectoral")
+def get_sectoral_indices(refresh: bool = Query(False)):
+    dfs, synced_at_ist = fetch_sectoral_indices_dfs(force_refresh=refresh)
+    if not dfs:
+        raise HTTPException(status_code=503, detail="Live NSE sectoral index data unavailable.")
+
+    nifty_df = dfs.get("^NSEI")
+    nifty_ret_20d = 0.0
+    if nifty_df is not None and len(nifty_df) >= 21:
+        nc = nifty_df["close"].astype(float)
+        n_now, n_20 = float(nc.iloc[-1]), float(nc.iloc[-21])
+        nifty_ret_20d = ((n_now - n_20) / n_20 * 100.0) if n_20 > 0 else 0.0
+
+    items: List[Dict[str, Any]] = []
+    for meta in SECTORAL_INDICES:
+        sym = meta["symbol"]
+        df = dfs.get(sym)
+        if df is None or df.empty:
+            continue
+        closes = df["close"].astype(float)
+        highs = df["high"].astype(float)
+        ema20 = float(compute_ema(closes, 20).iloc[-1])
+        ema50 = float(compute_ema(closes, 50).iloc[-1])
+        ema200 = float(compute_ema(closes, 200).iloc[-1])
+        rsi14 = float(compute_rsi(closes, 14).iloc[-1])
+
+        close = float(closes.iloc[-1])
+        prev = float(closes.iloc[-2]) if len(closes) >= 2 else close
+        change = close - prev
+        change_pct = (change / prev * 100.0) if prev > 0 else 0.0
+
+        c_20 = float(closes.iloc[-21]) if len(closes) >= 21 else float(closes.iloc[0])
+        ret_20d = ((close - c_20) / c_20 * 100.0) if c_20 > 0 else 0.0
+        rs_vs_nifty = 0.0 if meta["is_benchmark"] else (ret_20d - nifty_ret_20d)
+
+        high_52w = float(highs.tail(252).max())
+        pct_from_52w = ((close - high_52w) / high_52w * 100.0) if high_52w > 0 else 0.0
+
+        if close > ema20 and ema20 >= ema50:
+            trend = "Bullish"
+        elif close < ema20 and close < ema50:
+            trend = "Bearish"
+        else:
+            trend = "Choppy"
+
+        items.append(
+            {
+                "symbol": sym,
+                "name": meta["name"],
+                "short_name": meta["short_name"],
+                "is_benchmark": meta["is_benchmark"],
+                "date": str(df["date"].iloc[-1]),
+                "close": close,
+                "prev_close": prev,
+                "change": change,
+                "change_pct": change_pct,
+                "return_20d_pct": ret_20d,
+                "rs_vs_nifty_20d": rs_vs_nifty,
+                "ema20": ema20,
+                "ema50": ema50,
+                "ema200": ema200,
+                "rsi_14": rsi14,
+                "pct_from_52w_high": pct_from_52w,
+                "trend": trend,
+            }
+        )
+
+    bench = [it for it in items if it["is_benchmark"]]
+    sectors = sorted([it for it in items if not it["is_benchmark"]], key=lambda x: x["rs_vs_nifty_20d"], reverse=True)
+    return round_nested_floats(
+        {
+            "count": len(bench) + len(sectors),
+            "synced_at_ist": synced_at_ist,
+            "indices": bench + sectors,
+        }
+    )
+
+
+@router.get("/indices/chart")
+def get_sectoral_index_chart(
+    symbol: str = Query("^NSEBANK"),
+    timeframe: str = Query("1d", pattern="^(5m|15m|2h|4h|1d)$"),
+):
+    clean_sym = symbol.strip().upper()
+    if clean_sym not in SECTORAL_INDEX_SYMBOLS:
+        raise HTTPException(status_code=404, detail=f"Unknown sectoral index symbol '{symbol}'")
+    payload = get_stock_chart_data(clean_sym, timeframe)
+    if not payload:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Chart data unavailable for index '{clean_sym}' at timeframe '{timeframe}'",
         )
     return round_nested_floats(payload)
 
