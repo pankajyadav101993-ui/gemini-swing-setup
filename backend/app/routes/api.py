@@ -13,11 +13,13 @@ from app.engine.data_fetcher import (
     SECTORAL_INDEX_SYMBOLS,
     _LATEST_LIVE_CACHE,
     _fetch_single_yfinance,
+    fetch_market_bundle,
     fetch_sectoral_indices_dfs,
     load_symbol_universe,
 )
 from app.engine.indicators import compute_ema, compute_rsi
 from app.engine.regime_hmm import fit_markov_regime_garch
+from app.engine.smc_fib import scan_smc_universe
 from app.engine.scanner import (
     config_to_dict,
     get_latest_scan_run,
@@ -590,6 +592,62 @@ def get_sectoral_index_chart(
             detail=f"Chart data unavailable for index '{clean_sym}' at timeframe '{timeframe}'",
         )
     return round_nested_floats(payload)
+
+
+@router.get("/smc/setups")
+def get_smc_setups(
+    pattern: str = Query("All"),
+    grade: str = Query("All"),
+    min_hpz: float = Query(55.0),
+    sector: str = Query("All"),
+    search: str = Query(""),
+    db: Session = Depends(get_db),
+):
+    run = get_latest_scan_run(db)
+    stock_dfs = _LATEST_LIVE_CACHE.get("stock_dfs") or {}
+    nifty_df = _LATEST_LIVE_CACHE.get("nifty_df")
+
+    if not stock_dfs or nifty_df is None or nifty_df.empty:
+        try:
+            _, stock_dfs, nifty_df, _, _ = fetch_market_bundle(universe="Nifty 500")
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=f"Live market data unavailable for SMC scan: {exc}")
+
+    universe_meta = {m["symbol"]: m for m in load_symbol_universe("Nifty 500")}
+    all_setups = scan_smc_universe(stock_dfs, nifty_df, universe_meta, min_hpz=min_hpz)
+
+    sectors = sorted({s["sector"] for s in all_setups})
+    patterns = sorted({s["smc_pattern"] for s in all_setups})
+    prime_count = sum(1 for s in all_setups if s["smc_grade"] == "Prime SMC")
+    mss_count = sum(1 for s in all_setups if (s.get("hpz") or {}).get("mss_detected"))
+    sweep_fvg_count = sum(1 for s in all_setups if s.get("sweep_low") is not None or s.get("fvg") is not None)
+
+    items = all_setups
+    if pattern and pattern != "All":
+        items = [x for x in items if x["smc_pattern"] == pattern]
+    if grade and grade != "All":
+        items = [x for x in items if x["smc_grade"] == grade]
+    if sector and sector != "All":
+        items = [x for x in items if x["sector"].lower() == sector.strip().lower()]
+    if search.strip():
+        q = search.strip().lower()
+        items = [x for x in items if q in x["symbol"].lower() or q in x["name"].lower()]
+
+    return round_nested_floats(
+        {
+            "synced_at_ist": run.synced_at_ist if run else "",
+            "regime": run.regime if run else "Choppy",
+            "total_universe": len(stock_dfs),
+            "total_smc": len(all_setups),
+            "prime_count": prime_count,
+            "mss_count": mss_count,
+            "sweep_fvg_count": sweep_fvg_count,
+            "count": len(items),
+            "patterns": patterns,
+            "sectors": sectors,
+            "items": items,
+        }
+    )
 
 
 @router.post("/scan/run")

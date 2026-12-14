@@ -117,6 +117,11 @@ def page_index():
     return _serve_spa()
 
 
+@app.get("/smc")
+def page_smc():
+    return _serve_spa()
+
+
 @app.get("/stock/{symbol}")
 def page_stock_detail(symbol: str):
     return _serve_spa()

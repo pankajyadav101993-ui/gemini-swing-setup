@@ -9,6 +9,7 @@ import { renderIndexPage } from "./indexPage.js?v=20261214c";
 import { renderMlLab } from "./mlLab.js";
 import { bindPositionCalculator } from "./positionCalc.js";
 import { openRegimeHmmModal } from "./regimeModal.js?v=20261214d";
+import { renderSmcPage } from "./smcPage.js?v=20261214e";
 import { openVixDetailsModal } from "./vixModal.js?v=20261208";
 
 const appState = {
@@ -1367,6 +1368,8 @@ async function renderRoute() {
       await renderWatchlist(root);
     } else if (pathname === "/lab") {
       await renderMlLab(root, { apiFetch, navigateTo, showToast });
+    } else if (pathname === "/smc") {
+      await renderSmcPage(root, { apiFetch, navigateTo, launchExecutionReview });
     } else if (pathname === "/index") {
       await renderIndexPage(root, {
         apiFetch,

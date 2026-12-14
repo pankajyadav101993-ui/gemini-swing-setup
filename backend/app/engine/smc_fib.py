@@ -229,3 +229,187 @@ def compute_smc_fib_hpz(
         "fib_levels": fib_levels,
         "summary": summary,
     }
+
+
+def _detect_bullish_fvg(df_win: pd.DataFrame) -> Optional[Dict[str, float]]:
+    """Detect most recent unmitigated or active Bullish Fair Value Gap (bar[i+1].low > bar[i-1].high)."""
+    n = len(df_win)
+    if n < 5:
+        return None
+    cur_close = float(df_win.iloc[-1]["close"])
+    for i in range(n - 2, 1, -1):
+        prev_high = float(df_win.iloc[i - 1]["high"])
+        next_low = float(df_win.iloc[i + 1]["low"])
+        if next_low > prev_high * 1.002 and cur_close >= prev_high * 0.99:
+            return {"fvg_low": round(prev_high, 2), "fvg_high": round(next_low, 2)}
+    return None
+
+
+def _detect_liquidity_sweep(df_win: pd.DataFrame) -> Optional[float]:
+    """Detect recent 3-bar stop-hunt sweep below prior 10-bar low followed by strong close reclaim."""
+    n = len(df_win)
+    if n < 15:
+        return None
+    for idx in range(n - 3, n):
+        prior_low = float(df_win.iloc[max(0, idx - 10) : idx]["low"].min())
+        bar_low = float(df_win.iloc[idx]["low"])
+        bar_close = float(df_win.iloc[idx]["close"])
+        bar_high = float(df_win.iloc[idx]["high"])
+        rng = max(bar_high - bar_low, bar_close * 0.002)
+        close_pos = (bar_close - bar_low) / rng
+        if bar_low < prior_low * 0.998 and bar_close > prior_low and close_pos >= 0.55:
+            return round(bar_low, 2)
+    return None
+
+
+def scan_smc_universe(
+    stock_dfs: Dict[str, pd.DataFrame],
+    nifty_df: pd.DataFrame,
+    universe_meta: Dict[str, Dict[str, Any]],
+    min_hpz: float = 55.0,
+) -> List[Dict[str, Any]]:
+    """Scan all NSE stocks for dedicated Smart Money Concepts trade setups (OB + Fib HPZ, Liquidity Sweep, FVG)."""
+    from app.engine.indicators import enrich_indicators
+
+    setups: List[Dict[str, Any]] = []
+    for sym, raw_df in stock_dfs.items():
+        if raw_df is None or len(raw_df) < 65:
+            continue
+        meta = universe_meta.get(
+            sym,
+            {"symbol": sym, "name": sym, "sector": "NSE Equity", "universe_tier": "Nifty 500", "surveillance": "CLEAN"},
+        )
+        if meta.get("surveillance", "CLEAN") != "CLEAN":
+            continue
+
+        df = enrich_indicators(raw_df, nifty_df)
+        idx = len(df) - 1
+        cur = df.iloc[idx]
+        prev = df.iloc[idx - 1]
+
+        close = float(cur["close"])
+        prev_close = float(prev["close"])
+        open_p = float(cur["open"])
+        ema50 = float(cur["ema_50"])
+        ema200 = float(cur["ema_200"])
+        atr_14 = max(float(cur["atr_14"]), close * 0.008)
+        vol_ratio = float(cur["vol_ratio"])
+        deliv_pct = float(cur["delivery_pct"])
+        avg_turn_cr = float(cur["avg_turnover_20d_cr"])
+        rsi_14 = float(cur["rsi_14"])
+        close_pos = float(cur["close_pos"])
+
+        # Basic liquidity & Stage-2 / structural health guard
+        if close < 50.0 or avg_turn_cr < 10.0 or close < ema50 * 0.97 or ema50 < ema200 * 0.95:
+            continue
+
+        hpz = compute_smc_fib_hpz(df, idx, ref_price=close)
+        win = df.iloc[max(0, idx - 30) : idx + 1].reset_index(drop=True)
+        fvg = _detect_bullish_fvg(win)
+        sweep_low = _detect_liquidity_sweep(win)
+
+        has_ob = hpz.get("ob_low") is not None and hpz.get("ob_high") is not None
+        hpz_score = float(hpz.get("hpz_score", 0.0))
+
+        # Require meaningful SMC confluence
+        if not (hpz_score >= min_hpz or (sweep_low is not None and close > open_p and vol_ratio >= 1.2)):
+            continue
+
+        if sweep_low is not None and (close > open_p or close_pos >= 0.55):
+            pattern = "Liquidity Sweep + Reclaim"
+        elif fvg is not None and has_ob:
+            pattern = "FVG + Order Block"
+        else:
+            pattern = "OB + Fib HPZ"
+
+        # Trade Execution Levels anchored to SMC structure with >= 5% / 1.5x ATR noise cushion
+        struct_anchor = sweep_low or hpz.get("ob_low") or (close - 1.5 * atr_14)
+        stop_loss = min(float(struct_anchor) * 0.995, close - 1.5 * atr_14, close * 0.95)
+        stop_loss = max(1.0, round(stop_loss, 2))
+        risk = max(close - stop_loss, close * 0.01)
+        risk_pct = (risk / close) * 100.0
+        target_1 = round(close + 2.0 * risk, 2)
+        target_2 = round(close + 3.0 * risk, 2)
+        t1_pct = ((target_1 - close) / close) * 100.0
+        t2_pct = ((target_2 - close) / close) * 100.0
+
+        # Composite SMC Conviction Score (0-100)
+        smc_score = min(
+            100.0,
+            round(
+                hpz_score * 0.65
+                + (12.0 if hpz.get("mss_detected") else 0.0)
+                + (10.0 if sweep_low is not None else 0.0)
+                + (8.0 if fvg is not None else 0.0)
+                + min(10.0, max(0.0, (vol_ratio - 1.0) * 6.0)),
+                2,
+            ),
+        )
+        grade = "Prime SMC" if (hpz_score >= 68.0 and vol_ratio >= 1.4 and close >= ema50) else "Developing SMC"
+
+        reasons: List[str] = [hpz["summary"]]
+        if hpz.get("mss_detected") and has_ob:
+            reasons.append(f"Market Structure Shift (MSS) confirmed above Bullish Order Block ₹{hpz['ob_low']:,.2f}–₹{hpz['ob_high']:,.2f}.")
+        if sweep_low is not None:
+            reasons.append(f"Liquidity Sweep & Reclaim: Stop-hunt wick to ₹{sweep_low:,.2f} reclaimed on strong close.")
+        if fvg is not None:
+            reasons.append(f"Bullish Fair Value Gap (FVG) zone active at ₹{fvg['fvg_low']:,.2f}–₹{fvg['fvg_high']:,.2f}.")
+        reasons.append(f"Volume {vol_ratio:.2f}x 20-DMA | NSE Delivery {deliv_pct:.1f}% | RSI(14) {rsi_14:.1f}.")
+
+        change_pct = ((close - prev_close) / prev_close * 100.0) if prev_close > 0 else 0.0
+        zone_low = hpz.get("ob_low") or (fvg["fvg_low"] if fvg else sweep_low or round(close - atr_14, 2))
+        zone_high = hpz.get("ob_high") or (fvg["fvg_high"] if fvg else round(close, 2))
+
+        setups.append(
+            {
+                "symbol": sym,
+                "name": meta["name"],
+                "sector": meta["sector"],
+                "universe_tier": meta["universe_tier"],
+                "strategy_code": "SMC_FIB_HPZ",
+                "strategy_label": pattern,
+                "smc_pattern": pattern,
+                "smc_grade": grade,
+                "smc_score": smc_score,
+                "quality_score": smc_score,
+                "hpz_score": round(hpz_score, 2),
+                "hpz": hpz,
+                "fvg": fvg,
+                "sweep_low": sweep_low,
+                "zone_low": round(float(zone_low), 2),
+                "zone_high": round(float(zone_high), 2),
+                "close": round(close, 2),
+                "change_pct": round(change_pct, 2),
+                "pivot": round(close, 2),
+                "entry_zone_low": round(float(zone_low), 2),
+                "entry_zone_high": round(close * 1.015, 2),
+                "stop_loss": stop_loss,
+                "risk_pct": round(risk_pct, 2),
+                "target_1": target_1,
+                "target_1_pct": round(t1_pct, 2),
+                "target_2": target_2,
+                "target_2_pct": round(t2_pct, 2),
+                "volume_ratio": round(vol_ratio, 2),
+                "delivery_pct": round(deliv_pct, 2),
+                "rsi_14": round(rsi_14, 2),
+                "rs_vs_nifty_20d": round(float(cur["rs_vs_nifty_20d"]), 2),
+                "is_qualified": grade == "Prime SMC",
+                "notes_summary": reasons[0],
+                "execution_review": {
+                    "strategy_name": f"Smart Money Concepts — {pattern}",
+                    "strategy_logic": (
+                        "Institutional Order Block / Liquidity Pool + Fair Value Gap + Fibonacci Gaussian HPZ "
+                        "(0.382 / 0.500 / 0.618 / 1.272) confluence."
+                    ),
+                    "reasons": reasons,
+                    "is_still_valid": True,
+                    "validity_status": "VALID_READY" if grade == "Prime SMC" else "VALID_WAIT_PULLBACK",
+                    "validity_label": f"{grade} — Ready for Review" if grade == "Prime SMC" else "Developing SMC Zone",
+                    "validity_summary": f"CMP ₹{close:,.2f} reacting at {pattern} zone (HPZ {hpz_score:.0f}/100, SL ₹{stop_loss:,.2f}).",
+                    "validity_checks": [],
+                },
+            }
+        )
+
+    setups.sort(key=lambda x: (x["smc_grade"] == "Prime SMC", x["smc_score"], x["hpz_score"]), reverse=True)
+    return setups
