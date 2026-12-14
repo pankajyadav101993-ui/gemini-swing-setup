@@ -2,10 +2,10 @@
  * Gemini Swing Setup — Light-Theme SPA Controller
  */
 
-import { renderStockCharts } from "./chart.js?v=20261214";
+import { renderStockCharts } from "./chart.js?v=20261214b";
 import { openExecutionModal } from "./executionModal.js";
 import { badgeClassForStatus, escapeHtml, formatINR, formatPct, scoreColor } from "./formatters.js";
-import { renderIndexPage } from "./indexPage.js?v=20261212";
+import { renderIndexPage } from "./indexPage.js?v=20261214b";
 import { renderMlLab } from "./mlLab.js";
 import { bindPositionCalculator } from "./positionCalc.js";
 import { openVixDetailsModal } from "./vixModal.js?v=20261208";

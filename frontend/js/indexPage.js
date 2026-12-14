@@ -4,7 +4,7 @@
  * (5m, 15m, 2h, 4h, 1D) with EMAs, RSI(14) & Volume Profile, and RS rotation table.
  */
 
-import { renderStockCharts } from "./chart.js?v=20261208c";
+import { renderStockCharts } from "./chart.js?v=20261214b";
 import { escapeHtml, formatPct } from "./formatters.js";
 
 function trendBadgeClass(trend) {

@@ -235,8 +235,8 @@ export function renderStockCharts(priceContainer, rsiContainer, chartData, setup
 
     for (let i = fromIdx; i <= toIdx; i++) {
       const c = candles[i];
-      const vol = volByTime.get(c.time) || 0;
-      if (vol <= 0) continue;
+      const rawVol = volByTime.get(c.time) || 0;
+      const vol = rawVol > 0 ? rawVol : 1; // TPO price-activity fallback if feed reports 0 volume (e.g. index intraday)
       const isUp = c.close >= c.open;
       const bStart = Math.max(0, Math.min(numBins - 1, Math.floor((c.low - minLow) / step)));
       const bEnd = Math.max(bStart, Math.min(numBins - 1, Math.floor((c.high - minLow) / step)));
@@ -250,24 +250,71 @@ export function renderStockCharts(priceContainer, rsiContainer, chartData, setup
     }
 
     let maxBinVol = 0;
+    let totalProfileVol = 0;
     let pocIdx = -1;
     for (let b = 0; b < numBins; b++) {
+      totalProfileVol += bins[b].total;
       if (bins[b].total > maxBinVol) {
         maxBinVol = bins[b].total;
         pocIdx = b;
       }
     }
-    if (maxBinVol <= 0) return;
+    if (maxBinVol <= 0 || pocIdx < 0) return;
+
+    // Value Area (70% of total volume expanding around POC)
+    const inVA = new Set([pocIdx]);
+    let vaVol = bins[pocIdx].total;
+    let loIdx = pocIdx - 1;
+    let hiIdx = pocIdx + 1;
+    while (vaVol < totalProfileVol * 0.70 && (loIdx >= 0 || hiIdx < numBins)) {
+      const loV = loIdx >= 0 ? bins[loIdx].total : -1;
+      const hiV = hiIdx < numBins ? bins[hiIdx].total : -1;
+      if (hiV >= loV && hiIdx < numBins) {
+        vaVol += hiV;
+        inVA.add(hiIdx++);
+      } else if (loIdx >= 0) {
+        vaVol += loV;
+        inVA.add(loIdx--);
+      } else {
+        break;
+      }
+    }
+    const vaLowIdx = Math.min(...inVA);
+    const vaHighIdx = Math.max(...inVA);
+    const valPrice = minLow + vaLowIdx * step;
+    const vahPrice = minLow + (vaHighIdx + 1) * step;
+    const pocPriceNum = minLow + (pocIdx + 0.5) * step;
 
     const rightAxisWidth = priceChart.priceScale("right").width() || 64;
     const plotRight = Math.max(100, width - rightAxisWidth - 2);
-    const maxBarWidth = Math.min(130, plotRight * 0.24);
+    const maxBarWidth = Math.min(150, plotRight * 0.26);
     const plotBottom = Math.max(40, height - 28);
 
     ctx.save();
     ctx.beginPath();
     ctx.rect(0, 0, plotRight, plotBottom);
     ctx.clip();
+
+    // Draw VAH & VAL boundary lines across right profile zone
+    const yVah = candleSeries.priceToCoordinate(vahPrice);
+    const yVal = candleSeries.priceToCoordinate(valPrice);
+    ctx.save();
+    ctx.setLineDash([4, 3]);
+    ctx.strokeStyle = "rgba(100, 116, 139, 0.55)";
+    ctx.lineWidth = 1;
+    if (yVah !== null) {
+      ctx.beginPath();
+      ctx.moveTo(plotRight - maxBarWidth - 12, yVah);
+      ctx.lineTo(plotRight, yVah);
+      ctx.stroke();
+    }
+    if (yVal !== null) {
+      ctx.beginPath();
+      ctx.moveTo(plotRight - maxBarWidth - 12, yVal);
+      ctx.lineTo(plotRight, yVal);
+      ctx.stroke();
+    }
+    ctx.restore();
 
     for (let b = 0; b < numBins; b++) {
       const bin = bins[b];
@@ -284,28 +331,42 @@ export function renderStockCharts(priceContainer, rsiContainer, chartData, setup
       const upW = totalW * (bin.up / bin.total);
       const downW = totalW - upW;
       const startX = plotRight - totalW;
+      const isVa = inVA.has(b);
 
       if (downW > 0) {
-        ctx.fillStyle = b === pocIdx ? "rgba(220, 38, 38, 0.36)" : "rgba(220, 38, 38, 0.20)";
+        ctx.fillStyle = b === pocIdx ? "rgba(220, 38, 38, 0.45)" : isVa ? "rgba(220, 38, 38, 0.28)" : "rgba(220, 38, 38, 0.14)";
         ctx.fillRect(startX, barY, downW, barH);
       }
       if (upW > 0) {
-        ctx.fillStyle = b === pocIdx ? "rgba(5, 150, 105, 0.40)" : "rgba(5, 150, 105, 0.24)";
+        ctx.fillStyle = b === pocIdx ? "rgba(5, 150, 105, 0.48)" : isVa ? "rgba(5, 150, 105, 0.32)" : "rgba(5, 150, 105, 0.16)";
         ctx.fillRect(startX + downW, barY, upW, barH);
       }
 
       if (b === pocIdx) {
-        ctx.strokeStyle = "rgba(37, 99, 235, 0.85)";
-        ctx.lineWidth = 1;
+        ctx.strokeStyle = "rgba(37, 99, 235, 0.90)";
+        ctx.lineWidth = 1.2;
         ctx.strokeRect(startX + 0.5, barY + 0.5, Math.max(1, totalW - 1), Math.max(1, barH - 1));
-        const pocPrice = ((pLow + pHigh) / 2).toFixed(1);
         ctx.font = "600 10px 'JetBrains Mono', ui-monospace, monospace";
         ctx.fillStyle = "#1D4ED8";
         ctx.textAlign = "right";
         ctx.textBaseline = "middle";
-        ctx.fillText(`POC ₹${pocPrice}`, startX - 5, barY + barH / 2);
+        ctx.fillText(`POC ₹${pocPriceNum.toFixed(1)}`, startX - 6, barY + barH / 2);
       }
     }
+
+    // Compact VPVR summary pill at top-left
+    const legendText = `VP  POC ₹${pocPriceNum.toFixed(1)}  |  VAH ₹${vahPrice.toFixed(1)}  |  VAL ₹${valPrice.toFixed(1)}`;
+    ctx.font = "600 10.5px 'JetBrains Mono', ui-monospace, monospace";
+    const textW = ctx.measureText(legendText).width;
+    ctx.fillStyle = "rgba(248, 250, 252, 0.92)";
+    ctx.strokeStyle = "#E2E8F0";
+    ctx.lineWidth = 1;
+    ctx.fillRect(10, 8, textW + 14, 20);
+    ctx.strokeRect(10, 8, textW + 14, 20);
+    ctx.fillStyle = "#334155";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(legendText, 17, 18);
 
     ctx.restore();
   }
@@ -319,6 +380,7 @@ export function renderStockCharts(priceContainer, rsiContainer, chartData, setup
   }
 
   scheduleVolumeProfile();
+  setTimeout(scheduleVolumeProfile, 120);
 
   priceChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
     scheduleVolumeProfile();
