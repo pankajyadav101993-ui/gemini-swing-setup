@@ -126,6 +126,36 @@ export function renderStockCharts(priceContainer, rsiContainer, chartData, setup
         title: "Target 2 (3R)",
       });
     }
+    if (setup.hpz && setup.hpz.hpz_active) {
+      if (setup.hpz.matched_fib_price) {
+        candleSeries.createPriceLine({
+          price: setup.hpz.matched_fib_price,
+          color: "#7C3AED",
+          lineWidth: 1,
+          lineStyle: LWC.LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: `Fib ${setup.hpz.matched_fib_ratio || ""}`,
+        });
+      }
+      if (setup.hpz.ob_low && setup.hpz.ob_high) {
+        candleSeries.createPriceLine({
+          price: setup.hpz.ob_high,
+          color: "#0D9488",
+          lineWidth: 1,
+          lineStyle: LWC.LineStyle.Dotted,
+          axisLabelVisible: false,
+          title: "OB High",
+        });
+        candleSeries.createPriceLine({
+          price: setup.hpz.ob_low,
+          color: "#0D9488",
+          lineWidth: 1,
+          lineStyle: LWC.LineStyle.Dotted,
+          axisLabelVisible: false,
+          title: "OB Low",
+        });
+      }
+    }
   }
 
   // RSI(14) Sub-Chart

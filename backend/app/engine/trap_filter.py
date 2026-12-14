@@ -8,6 +8,7 @@ from app.engine.indicators import (
     detect_bearish_rsi_divergence,
     detect_overhead_resistance,
 )
+from app.engine.smc_fib import compute_smc_fib_hpz
 from app.engine.strategies import CandidateSignal
 
 
@@ -33,6 +34,14 @@ STRATEGY_DESCRIPTIONS = {
         "logic": (
             "Institutional Leadership Breakout: Stock trades within 15% of its 52-week high, outperforms "
             "Nifty 50 across 20D and 60D horizons, pushes its RS Ratio to a 40-day high, and breaks a fresh pivot."
+        ),
+    },
+    "SMC_FIB_HPZ": {
+        "name": "SMC + Fibonacci High-Probability Trade Zone (HPZ)",
+        "logic": (
+            "Smart Money Concepts (Bullish Order Blocks & Price-Volume Liquidity Pools) integrated with "
+            "volatility-scaled Gaussian Fibonacci retracement/extension zones (0.382 / 0.500 / 0.618 / 1.272) "
+            "to isolate institutional high-probability reaction zones."
         ),
     },
     "MONITORING": {
@@ -80,6 +89,9 @@ def build_execution_review(result: Dict[str, Any], config: Optional[Dict[str, An
         f"Relative Strength & Momentum: RS vs Nifty 20D {result.get('rs_vs_nifty_20d', 0):+.1f}% (60D {result.get('rs_vs_nifty_60d', 0):+.1f}%), RSI(14) at {result.get('rsi_14', 50):.1f}.",
         f"Risk-Reward Room: Stop-Loss ₹{stop_loss:,.2f} (-{result.get('risk_pct', 0):.1f}%) vs Target 1 ₹{target_1:,.2f} (+{result.get('target_1_pct', 0):.1f}%) and Target 2 ₹{target_2:,.2f} (+{result.get('target_2_pct', 0):.1f}%).",
     ]
+    hpz = result.get("hpz") or {}
+    if hpz.get("hpz_active"):
+        reasons.append(hpz.get("summary", "Active SMC + Fibonacci HPZ confluence."))
 
     # Evaluate Live Validity Checks
     in_recency = (strat_code != "MONITORING") and (0 <= age <= max_age)
@@ -558,7 +570,11 @@ def evaluate_anti_trap(
     else:
         mom_pts = 2.0
 
-    quality_score = round(candle_pts + volume_delivery_pts + ft_pts + rs_pts + clear_pts + mom_pts, 2)
+    # 7. SMC + Fibonacci HPZ Confluence Bonus (up to +6 pts)
+    hpz = compute_smc_fib_hpz(df, t_idx, ref_price=entry_zone_low)
+    hpz_bonus = round(min(6.0, max(0.0, (hpz["hpz_score"] - 50.0) * 0.15)), 2) if hpz.get("hpz_active") else 0.0
+
+    quality_score = round(candle_pts + volume_delivery_pts + ft_pts + rs_pts + clear_pts + mom_pts + hpz_bonus, 2)
     quality_score = min(100.0, max(0.0, quality_score))
 
     hard_failures = [g for g in gates if g["status"] == "FAIL"]
@@ -637,7 +653,8 @@ def evaluate_anti_trap(
         "gates": gates,
         "trigger_date": candidate.trigger_date,
         "latest_date": candidate.latest_date,
-        "notes_summary": candidate.notes,
+        "notes_summary": f"{candidate.notes} | {hpz['summary']}" if hpz.get("hpz_active") else candidate.notes,
+        "hpz": hpz,
     }
     payload["execution_review"] = build_execution_review(payload, config)
     return payload

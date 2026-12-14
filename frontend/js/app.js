@@ -2,7 +2,7 @@
  * Gemini Swing Setup — Light-Theme SPA Controller
  */
 
-import { renderStockCharts } from "./chart.js?v=20261208c";
+import { renderStockCharts } from "./chart.js?v=20261214";
 import { openExecutionModal } from "./executionModal.js";
 import { badgeClassForStatus, escapeHtml, formatINR, formatPct, scoreColor } from "./formatters.js";
 import { renderIndexPage } from "./indexPage.js?v=20261212";
@@ -228,6 +228,7 @@ async function renderDashboard(root) {
           <option value="VCP_BREAKOUT" ${appState.filters.strategy === "VCP_BREAKOUT" ? "selected" : ""}>VCP Breakout</option>
           <option value="EMA_PULLBACK" ${appState.filters.strategy === "EMA_PULLBACK" ? "selected" : ""}>EMA Pullback</option>
           <option value="RS_MOMENTUM" ${appState.filters.strategy === "RS_MOMENTUM" ? "selected" : ""}>RS Momentum</option>
+          <option value="SMC_FIB_HPZ" ${appState.filters.strategy === "SMC_FIB_HPZ" ? "selected" : ""}>SMC + Fib HPZ</option>
         </select>
       </div>
 
@@ -653,6 +654,7 @@ async function renderStockDetail(root, symbol) {
             <span class="badge badge-neutral">${escapeHtml(s.sector)}</span>
             <span class="badge ${badgeClassForStatus(s.classification)}">${escapeHtml(s.classification)} &middot; <span class="num">${Number(s.quality_score).toFixed(0)}/100</span></span>
             <span class="badge badge-blue">${escapeHtml(s.strategy_label)} (${escapeHtml(s.age_badge)})</span>
+            ${s.hpz && s.hpz.hpz_active ? `<span class="badge badge-pass num" title="${escapeHtml(s.hpz.summary || "")}">HPZ ${Number(s.hpz.hpz_score).toFixed(0)}/100</span>` : ""}
             <span class="badge ${valBadgeCls}">${escapeHtml(rev.validity_label)}</span>
             ${s.ml_prediction ? `<span class="badge badge-pass num">ML Win Prob ${Number(s.ml_prediction.ml_win_prob).toFixed(1)}% (${s.ml_prediction.ml_expected_r >= 0 ? "+" : ""}${Number(s.ml_prediction.ml_expected_r).toFixed(2)}R)</span>` : ""}
           </div>

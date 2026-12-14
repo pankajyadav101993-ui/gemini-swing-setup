@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from typing import Any, Dict, Optional
 import pandas as pd
 
+from app.engine.smc_fib import compute_smc_fib_hpz
+
 
 @dataclass
 class CandidateSignal:
@@ -204,6 +206,41 @@ def _detect_rs_momentum(df: pd.DataFrame, idx: int) -> Optional[Dict[str, Any]]:
     }
 
 
+def _detect_smc_fib_hpz(df: pd.DataFrame, idx: int) -> Optional[Dict[str, Any]]:
+    """
+    Strategy 4: SMC + Fibonacci High-Probability Trade Zone (HPZ) Reaction.
+    Detects setups reacting cleanly from an Order Block / Liquidity Pool overlapping
+    with a Gaussian Fibonacci retracement/extension zone (0.382 / 0.500 / 0.618 / 1.272).
+    """
+    row = df.loc[idx]
+    close = float(row["close"])
+    open_p = float(row["open"])
+    ema50 = float(row["ema_50"])
+    ema200 = float(row["ema_200"])
+    close_pos = float(row["close_pos"])
+    vol_ratio = float(row["vol_ratio"])
+
+    if not (close > ema50 and ema50 >= ema200 * 0.98):
+        return None
+    if not (close > open_p and close_pos >= 0.60 and vol_ratio >= 1.5):
+        return None
+
+    hpz = compute_smc_fib_hpz(df, idx, ref_price=close)
+    if not hpz.get("hpz_active") or float(hpz.get("hpz_score", 0.0)) < 60.0:
+        return None
+
+    pivot = float(df.iloc[max(0, idx - 5) : idx]["high"].max())
+    swing_low = float(hpz.get("ob_low") or df.iloc[max(0, idx - 6) : idx + 1]["low"].min())
+    return {
+        "strategy_code": "SMC_FIB_HPZ",
+        "strategy_label": "SMC + Fib HPZ",
+        "pivot": min(pivot, close),
+        "swing_low": swing_low,
+        "tightness_score": 13.5 if hpz["hpz_score"] >= 72.0 else 11.5,
+        "notes": hpz["summary"],
+    }
+
+
 def detect_recent_setup(
     symbol: str,
     df: pd.DataFrame,
@@ -230,6 +267,7 @@ def detect_recent_setup(
             _detect_vcp_breakout(df, idx)
             or _detect_ema_pullback(df, idx)
             or _detect_rs_momentum(df, idx)
+            or _detect_smc_fib_hpz(df, idx)
         )
         if match:
             row = df.loc[idx]
