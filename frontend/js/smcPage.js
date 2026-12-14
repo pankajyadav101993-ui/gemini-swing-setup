@@ -10,7 +10,7 @@ function gradeBadge(grade) {
   return grade === "Prime SMC" ? "badge-pass" : "badge-warn";
 }
 
-export async function renderSmcPage(root, { apiFetch, navigateTo, launchExecutionReview }) {
+export async function renderSmcPage(root, { apiFetch, navigateTo, launchExecutionReview }, forceRefresh = false) {
   const state = root._smcState || {
     pattern: "All",
     grade: "All",
@@ -20,14 +20,9 @@ export async function renderSmcPage(root, { apiFetch, navigateTo, launchExecutio
   };
   root._smcState = state;
 
-  const params = new URLSearchParams({
-    pattern: state.pattern,
-    grade: state.grade,
-    min_hpz: String(state.min_hpz),
-    sector: state.sector,
-    search: state.search,
-  });
-  const data = await apiFetch(`/api/smc/setups?${params.toString()}`);
+  const data = await apiFetch(`/api/smc/setups${forceRefresh ? "?refresh=true" : ""}`);
+  const allItems = data.items || [];
+  const bySym = new Map(allItems.map((it) => [it.symbol, it]));
 
   const patternOpts = ["All", ...(data.patterns || [])]
     .map((p) => `<option value="${escapeHtml(p)}" ${state.pattern === p ? "selected" : ""}>${escapeHtml(p)}</option>`)
@@ -35,69 +30,6 @@ export async function renderSmcPage(root, { apiFetch, navigateTo, launchExecutio
   const sectorOpts = ["All", ...(data.sectors || [])]
     .map((s) => `<option value="${escapeHtml(s)}" ${state.sector === s ? "selected" : ""}>${escapeHtml(s)}</option>`)
     .join("");
-
-  const rowsHtml = (data.items || []).length
-    ? data.items
-        .map((it) => {
-          const hpz = it.hpz || {};
-          const chgCls = Number(it.change_pct || 0) >= 0 ? "val-pos" : "val-neg";
-          const fibLbl = hpz.matched_fib_ratio
-            ? `Fib ${escapeHtml(hpz.matched_fib_ratio)} (${formatINR(hpz.matched_fib_price)})`
-            : "&mdash;";
-          const obZone = `${formatINR(it.zone_low)} – ${formatINR(it.zone_high)}`;
-          return `
-            <tr>
-              <td>
-                <a href="/stock/${encodeURIComponent(it.symbol)}" class="smc-sym-link" data-sym="${escapeHtml(it.symbol)}" style="font-weight:700;color:var(--accent-blue);text-decoration:none;">
-                  ${escapeHtml(it.symbol)}
-                </a>
-                <div class="text-muted" style="font-size:11px;">${escapeHtml(it.sector)}</div>
-              </td>
-              <td>
-                <span class="badge badge-blue">${escapeHtml(it.smc_pattern)}</span>
-                <div style="margin-top:4px;">
-                  <span class="badge ${gradeBadge(it.smc_grade)}">${escapeHtml(it.smc_grade)}</span>
-                </div>
-              </td>
-              <td class="num" style="font-weight:700;color:${scoreColor(it.smc_score)};">
-                ${Number(it.smc_score).toFixed(1)}
-                <div class="text-muted" style="font-size:11px;font-weight:500;">HPZ ${Number(it.hpz_score).toFixed(0)}/100</div>
-              </td>
-              <td class="num" style="font-size:12px;">
-                <div>${obZone}</div>
-                <div class="text-muted" style="font-size:11px;">${fibLbl}</div>
-              </td>
-              <td class="num">
-                <strong>${formatINR(it.close)}</strong>
-                <div class="${chgCls}" style="font-size:11px;">${formatPct(it.change_pct)}</div>
-              </td>
-              <td class="num">
-                <span style="color:var(--status-trap);font-weight:600;">${formatINR(it.stop_loss)}</span>
-                <div class="text-muted" style="font-size:11px;">-${Number(it.risk_pct).toFixed(1)}%</div>
-              </td>
-              <td class="num">
-                <span style="color:var(--status-pass);font-weight:600;">${formatINR(it.target_1)}</span>
-                <div class="text-muted" style="font-size:11px;">+${Number(it.target_1_pct).toFixed(1)}% (2R)</div>
-              </td>
-              <td class="num">
-                <div>${Number(it.volume_ratio).toFixed(2)}x</div>
-                <div class="text-muted" style="font-size:11px;">Deliv ${Number(it.delivery_pct).toFixed(0)}%</div>
-              </td>
-              <td style="white-space:nowrap;">
-                <button type="button" class="btn btn-secondary btn-sm smc-chart-btn" data-sym="${escapeHtml(it.symbol)}">Chart</button>
-                <button type="button" class="btn btn-primary btn-sm smc-exec-btn" data-sym="${escapeHtml(it.symbol)}">Review</button>
-              </td>
-            </tr>
-          `;
-        })
-        .join("")
-    : `
-      <tr>
-        <td colspan="9" style="text-align:center;padding:30px;color:var(--text-secondary);">
-          No Smart Money Concepts setups match your current filters. Lower Min HPZ Score or set Pattern to All.
-        </td>
-      </tr>
-    `;
 
   root.innerHTML = `
     <div style="display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:10px;margin-bottom:14px;">
@@ -114,7 +46,7 @@ export async function renderSmcPage(root, { apiFetch, navigateTo, launchExecutio
       <div class="card kpi-card">
         <div class="kpi-label">SMC Setups Detected</div>
         <div class="kpi-value num">${Number(data.total_smc || 0)}</div>
-        <div class="kpi-sub">Active institutional zones</div>
+        <div class="kpi-sub">Showing <span id="smc-shown-count" class="num">${allItems.length}</span> matching filters</div>
       </div>
       <div class="card kpi-card">
         <div class="kpi-label">Prime SMC (HPZ &ge; 68)</div>
@@ -180,51 +112,133 @@ export async function renderSmcPage(root, { apiFetch, navigateTo, launchExecutio
               <th>Action</th>
             </tr>
           </thead>
-          <tbody>${rowsHtml}</tbody>
+          <tbody id="smc-tbody"></tbody>
         </table>
       </div>
     </div>
   `;
 
-  const bySym = new Map((data.items || []).map((it) => [it.symbol, it]));
+  function applyClientFilters() {
+    const q = (state.search || "").trim().toLowerCase();
+    const minHpz = Number(state.min_hpz || 55);
+    const filtered = allItems.filter((it) => {
+      if (state.pattern !== "All" && it.smc_pattern !== state.pattern) return false;
+      if (state.grade !== "All" && it.smc_grade !== state.grade) return false;
+      if (minHpz > 55 && Number(it.hpz_score || 0) < minHpz) return false;
+      if (state.sector !== "All" && (it.sector || "").toLowerCase() !== state.sector.toLowerCase()) return false;
+      if (q && !it.symbol.toLowerCase().includes(q) && !(it.name || "").toLowerCase().includes(q)) return false;
+      return true;
+    });
 
-  const rerender = () => renderSmcPage(root, { apiFetch, navigateTo, launchExecutionReview });
+    const countEl = root.querySelector("#smc-shown-count");
+    if (countEl) countEl.textContent = String(filtered.length);
+
+    const tbody = root.querySelector("#smc-tbody");
+    if (!tbody) return;
+
+    tbody.innerHTML = filtered.length
+      ? filtered
+          .map((it) => {
+            const hpz = it.hpz || {};
+            const chgCls = Number(it.change_pct || 0) >= 0 ? "val-pos" : "val-neg";
+            const fibLbl = hpz.matched_fib_ratio
+              ? `Fib ${escapeHtml(hpz.matched_fib_ratio)} (${formatINR(hpz.matched_fib_price)})`
+              : "&mdash;";
+            const obZone = `${formatINR(it.zone_low)} – ${formatINR(it.zone_high)}`;
+            return `
+              <tr>
+                <td>
+                  <a href="/stock/${encodeURIComponent(it.symbol)}" class="smc-sym-link" data-sym="${escapeHtml(it.symbol)}" style="font-weight:700;color:var(--accent-blue);text-decoration:none;">
+                    ${escapeHtml(it.symbol)}
+                  </a>
+                  <div class="text-muted" style="font-size:11px;">${escapeHtml(it.sector)}</div>
+                </td>
+                <td>
+                  <span class="badge badge-blue">${escapeHtml(it.smc_pattern)}</span>
+                  <div style="margin-top:4px;">
+                    <span class="badge ${gradeBadge(it.smc_grade)}">${escapeHtml(it.smc_grade)}</span>
+                  </div>
+                </td>
+                <td class="num" style="font-weight:700;color:${scoreColor(it.smc_score)};">
+                  ${Number(it.smc_score).toFixed(1)}
+                  <div class="text-muted" style="font-size:11px;font-weight:500;">HPZ ${Number(it.hpz_score).toFixed(0)}/100</div>
+                </td>
+                <td class="num" style="font-size:12px;">
+                  <div>${obZone}</div>
+                  <div class="text-muted" style="font-size:11px;">${fibLbl}</div>
+                </td>
+                <td class="num">
+                  <strong>${formatINR(it.close)}</strong>
+                  <div class="${chgCls}" style="font-size:11px;">${formatPct(it.change_pct)}</div>
+                </td>
+                <td class="num">
+                  <span style="color:var(--status-trap);font-weight:600;">${formatINR(it.stop_loss)}</span>
+                  <div class="text-muted" style="font-size:11px;">-${Number(it.risk_pct).toFixed(1)}%</div>
+                </td>
+                <td class="num">
+                  <span style="color:var(--status-pass);font-weight:600;">${formatINR(it.target_1)}</span>
+                  <div class="text-muted" style="font-size:11px;">+${Number(it.target_1_pct).toFixed(1)}% (2R)</div>
+                </td>
+                <td class="num">
+                  <div>${Number(it.volume_ratio).toFixed(2)}x</div>
+                  <div class="text-muted" style="font-size:11px;">Deliv ${Number(it.delivery_pct).toFixed(0)}%</div>
+                </td>
+                <td style="white-space:nowrap;">
+                  <button type="button" class="btn btn-secondary btn-sm smc-chart-btn" data-sym="${escapeHtml(it.symbol)}">Chart</button>
+                  <button type="button" class="btn btn-primary btn-sm smc-exec-btn" data-sym="${escapeHtml(it.symbol)}">Review</button>
+                </td>
+              </tr>
+            `;
+          })
+          .join("")
+      : `
+        <tr>
+          <td colspan="9" style="text-align:center;padding:30px;color:var(--text-secondary);">
+            No Smart Money Concepts setups match your current filters. Lower Min HPZ Score or set Pattern/Grade to All.
+          </td>
+        </tr>
+      `;
+
+    tbody.querySelectorAll(".smc-sym-link, .smc-chart-btn").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.preventDefault();
+        const sym = el.getAttribute("data-sym");
+        if (sym) navigateTo(`/stock/${encodeURIComponent(sym)}`);
+      });
+    });
+
+    tbody.querySelectorAll(".smc-exec-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const sym = btn.getAttribute("data-sym");
+        const setup = bySym.get(sym);
+        if (setup) launchExecutionReview(setup);
+      });
+    });
+  }
 
   root.querySelector("#smc-pattern")?.addEventListener("change", (e) => {
     state.pattern = e.target.value;
-    rerender();
+    applyClientFilters();
   });
   root.querySelector("#smc-grade")?.addEventListener("change", (e) => {
     state.grade = e.target.value;
-    rerender();
+    applyClientFilters();
   });
   root.querySelector("#smc-hpz")?.addEventListener("change", (e) => {
     state.min_hpz = Number(e.target.value);
-    rerender();
+    applyClientFilters();
   });
   root.querySelector("#smc-sector")?.addEventListener("change", (e) => {
     state.sector = e.target.value;
-    rerender();
+    applyClientFilters();
   });
   root.querySelector("#smc-search")?.addEventListener("input", (e) => {
     state.search = e.target.value;
-    rerender();
+    applyClientFilters();
   });
-  root.querySelector("#btn-smc-refresh")?.addEventListener("click", rerender);
-
-  root.querySelectorAll(".smc-sym-link, .smc-chart-btn").forEach((el) => {
-    el.addEventListener("click", (e) => {
-      e.preventDefault();
-      const sym = el.getAttribute("data-sym");
-      if (sym) navigateTo(`/stock/${encodeURIComponent(sym)}`);
-    });
+  root.querySelector("#btn-smc-refresh")?.addEventListener("click", () => {
+    renderSmcPage(root, { apiFetch, navigateTo, launchExecutionReview }, true);
   });
 
-  root.querySelectorAll(".smc-exec-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const sym = btn.getAttribute("data-sym");
-      const setup = bySym.get(sym);
-      if (setup) launchExecutionReview(setup);
-    });
-  });
+  applyClientFilters();
 }

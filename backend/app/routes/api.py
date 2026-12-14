@@ -2,6 +2,7 @@
 
 import json
 import math
+import time
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
@@ -594,6 +595,15 @@ def get_sectoral_index_chart(
     return round_nested_floats(payload)
 
 
+_SMC_CACHE: Dict[str, Any] = {
+    "ts": 0.0,
+    "run_id": None,
+    "items": [],
+    "total_universe": 0,
+}
+_SMC_TTL_SEC = 300.0
+
+
 @router.get("/smc/setups")
 def get_smc_setups(
     pattern: str = Query("All"),
@@ -601,20 +611,45 @@ def get_smc_setups(
     min_hpz: float = Query(55.0),
     sector: str = Query("All"),
     search: str = Query(""),
+    refresh: bool = Query(False),
     db: Session = Depends(get_db),
 ):
     run = get_latest_scan_run(db)
-    stock_dfs = _LATEST_LIVE_CACHE.get("stock_dfs") or {}
-    nifty_df = _LATEST_LIVE_CACHE.get("nifty_df")
+    run_id = run.id if run else None
+    now = time.time()
 
-    if not stock_dfs or nifty_df is None or nifty_df.empty:
-        try:
-            _, stock_dfs, nifty_df, _, _ = fetch_market_bundle(universe="Nifty 500")
-        except Exception as exc:
-            raise HTTPException(status_code=503, detail=f"Live market data unavailable for SMC scan: {exc}")
+    use_cache = (
+        not refresh
+        and _SMC_CACHE.get("items")
+        and _SMC_CACHE.get("run_id") == run_id
+        and (now - float(_SMC_CACHE.get("ts", 0.0)) <= _SMC_TTL_SEC)
+    )
 
-    universe_meta = {m["symbol"]: m for m in load_symbol_universe("Nifty 500")}
-    all_setups = scan_smc_universe(stock_dfs, nifty_df, universe_meta, min_hpz=min_hpz)
+    if use_cache:
+        base_setups = _SMC_CACHE["items"]
+        total_universe = int(_SMC_CACHE.get("total_universe", 0))
+    else:
+        stock_dfs = _LATEST_LIVE_CACHE.get("stock_dfs") or {}
+        nifty_df = _LATEST_LIVE_CACHE.get("nifty_df")
+
+        if not stock_dfs or nifty_df is None or nifty_df.empty:
+            try:
+                _, stock_dfs, nifty_df, _, _ = fetch_market_bundle(universe="Nifty 500")
+            except Exception as exc:
+                raise HTTPException(status_code=503, detail=f"Live market data unavailable for SMC scan: {exc}")
+
+        universe_meta = {m["symbol"]: m for m in load_symbol_universe("Nifty 500")}
+        base_setups = scan_smc_universe(stock_dfs, nifty_df, universe_meta, min_hpz=55.0)
+        total_universe = len(stock_dfs)
+        _SMC_CACHE["ts"] = now
+        _SMC_CACHE["run_id"] = run_id
+        _SMC_CACHE["items"] = base_setups
+        _SMC_CACHE["total_universe"] = total_universe
+
+    all_setups = [
+        x for x in base_setups
+        if x.get("hpz_score", 0.0) >= min_hpz or min_hpz <= 55.0
+    ]
 
     sectors = sorted({s["sector"] for s in all_setups})
     patterns = sorted({s["smc_pattern"] for s in all_setups})
@@ -637,7 +672,7 @@ def get_smc_setups(
         {
             "synced_at_ist": run.synced_at_ist if run else "",
             "regime": run.regime if run else "Choppy",
-            "total_universe": len(stock_dfs),
+            "total_universe": total_universe,
             "total_smc": len(all_setups),
             "prime_count": prime_count,
             "mss_count": mss_count,

@@ -9,7 +9,7 @@ import { renderIndexPage } from "./indexPage.js?v=20261214c";
 import { renderMlLab } from "./mlLab.js";
 import { bindPositionCalculator } from "./positionCalc.js";
 import { openRegimeHmmModal } from "./regimeModal.js?v=20261214d";
-import { renderSmcPage } from "./smcPage.js?v=20261214e";
+import { renderSmcPage } from "./smcPage.js?v=20261214f";
 import { openVixDetailsModal } from "./vixModal.js?v=20261208";
 
 const appState = {
