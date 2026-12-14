@@ -8,6 +8,7 @@ import { badgeClassForStatus, escapeHtml, formatINR, formatPct, scoreColor } fro
 import { renderIndexPage } from "./indexPage.js?v=20261214c";
 import { renderMlLab } from "./mlLab.js";
 import { bindPositionCalculator } from "./positionCalc.js";
+import { openRegimeHmmModal } from "./regimeModal.js?v=20261214d";
 import { openVixDetailsModal } from "./vixModal.js?v=20261208";
 
 const appState = {
@@ -87,14 +88,18 @@ async function refreshHeaderRegime() {
     const cls = data.regime.toLowerCase();
     pill.className = `regime-pill ${cls}`;
     const sign = data.nifty_change_pct >= 0 ? "+" : "";
+    const hmmHint = data.hmm_regime ? ` (HMM: ${escapeHtml(data.hmm_regime)})` : "";
     pill.innerHTML = `
       <span class="regime-dot"></span>
-      <span>${escapeHtml(data.regime)}</span>
+      <button type="button" class="vix-trigger-btn" id="btn-regime-hmm" title="Click for Markov-Switching GARCH / HMM regime probabilities &amp; transition matrix">${escapeHtml(data.regime)}${hmmHint}</button>
       <span style="color:var(--border-strong);">|</span>
       <span class="num">NIFTY ${Number(data.nifty_close).toLocaleString("en-IN")} (${sign}${Number(data.nifty_change_pct).toFixed(2)}%)</span>
       <span style="color:var(--border-strong);">|</span>
       <button type="button" class="vix-trigger-btn num" id="btn-vix-details" title="Click for India VIX calculation, values used &amp; regime logic">VIX ${Number(data.india_vix).toFixed(2)}</button>
     `;
+    document.getElementById("btn-regime-hmm")?.addEventListener("click", () => {
+      openRegimeHmmModal({ apiFetch, showToast });
+    });
     document.getElementById("btn-vix-details")?.addEventListener("click", () => {
       openVixDetailsModal({ apiFetch, showToast });
     });

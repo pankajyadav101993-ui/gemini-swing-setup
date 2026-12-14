@@ -17,6 +17,7 @@ from app.engine.data_fetcher import (
     load_symbol_universe,
 )
 from app.engine.indicators import compute_ema, compute_rsi
+from app.engine.regime_hmm import fit_markov_regime_garch
 from app.engine.scanner import (
     config_to_dict,
     get_latest_scan_run,
@@ -98,6 +99,10 @@ def get_market_regime(db: Session = Depends(get_db)):
     fresh_t0 = sum(1 for r in qualified if r.signal_age_days == 0)
     confirmed_ft = sum(1 for r in qualified if r.signal_age_days >= 1 and r.confirmation_status == "Confirmed")
 
+    nifty_df = _LATEST_LIVE_CACHE.get("nifty_df")
+    vix_df = _LATEST_LIVE_CACHE.get("vix_df")
+    hmm_summary = fit_markov_regime_garch(nifty_df, vix_df) if nifty_df is not None and not nifty_df.empty else None
+
     payload = {
         "regime": run.regime,
         "nifty_close": run.nifty_close,
@@ -120,8 +125,47 @@ def get_market_regime(db: Session = Depends(get_db)):
         "watch_count": watch_cnt,
         "fresh_t0_count": fresh_t0,
         "confirmed_follow_through_count": confirmed_ft,
+        "hmm_regime": hmm_summary["hmm_regime"] if hmm_summary else None,
+        "hmm_probs": hmm_summary["state_probs"] if hmm_summary else None,
+        "garch_vol_annualized_pct": hmm_summary["garch_vol_annualized_pct"] if hmm_summary else None,
     }
     return round_nested_floats(payload)
+
+
+@router.get("/market-regime/hmm")
+def get_market_regime_hmm(db: Session = Depends(get_db)):
+    run = get_latest_scan_run(db)
+    nifty_df = _LATEST_LIVE_CACHE.get("nifty_df")
+    vix_df = _LATEST_LIVE_CACHE.get("vix_df")
+
+    if nifty_df is None or nifty_df.empty:
+        try:
+            fetched_nifty = _fetch_single_yfinance("^NSEI")
+            if fetched_nifty is not None and not fetched_nifty.empty:
+                _LATEST_LIVE_CACHE["nifty_df"] = fetched_nifty
+                nifty_df = fetched_nifty
+        except Exception:
+            nifty_df = None
+
+    if vix_df is None or vix_df.empty:
+        try:
+            fetched_vix = _fetch_single_yfinance("^INDIAVIX")
+            if fetched_vix is not None and not fetched_vix.empty:
+                _LATEST_LIVE_CACHE["vix_df"] = fetched_vix
+                vix_df = fetched_vix
+        except Exception:
+            vix_df = None
+
+    hmm = fit_markov_regime_garch(nifty_df, vix_df)
+    return round_nested_floats(
+        {
+            "rule_regime": run.regime if run else "Choppy",
+            "synced_at_ist": run.synced_at_ist if run else "",
+            "india_vix": run.india_vix if run else 0.0,
+            "nifty_close": run.nifty_close if run else 0.0,
+            **hmm,
+        }
+    )
 
 
 def _vix_zone(vix: float) -> str:

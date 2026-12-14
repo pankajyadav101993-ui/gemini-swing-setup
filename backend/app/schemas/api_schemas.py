@@ -38,6 +38,9 @@ class MarketRegimeResponse(BaseModel):
     watch_count: int = 0
     fresh_t0_count: int = 0
     confirmed_follow_through_count: int = 0
+    hmm_regime: Optional[str] = None
+    hmm_probs: Optional[Dict[str, float]] = None
+    garch_vol_annualized_pct: Optional[float] = None
 
 
 class GateAuditItem(BaseModel):
