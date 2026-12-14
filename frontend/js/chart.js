@@ -295,27 +295,51 @@ export function renderStockCharts(priceContainer, rsiContainer, chartData, setup
     ctx.rect(0, 0, plotRight, plotBottom);
     ctx.clip();
 
-    // Draw VAH & VAL boundary lines across right profile zone
+    // 1. Shade 70% Value Area band (VAL -> VAH) across the chart
     const yVah = candleSeries.priceToCoordinate(vahPrice);
     const yVal = candleSeries.priceToCoordinate(valPrice);
-    ctx.save();
-    ctx.setLineDash([4, 3]);
-    ctx.strokeStyle = "rgba(100, 116, 139, 0.55)";
-    ctx.lineWidth = 1;
-    if (yVah !== null) {
-      ctx.beginPath();
-      ctx.moveTo(plotRight - maxBarWidth - 12, yVah);
-      ctx.lineTo(plotRight, yVah);
-      ctx.stroke();
-    }
-    if (yVal !== null) {
-      ctx.beginPath();
-      ctx.moveTo(plotRight - maxBarWidth - 12, yVal);
-      ctx.lineTo(plotRight, yVal);
-      ctx.stroke();
-    }
-    ctx.restore();
+    const yPoc = candleSeries.priceToCoordinate(pocPriceNum);
 
+    if (yVah !== null && yVal !== null) {
+      const vaTop = Math.min(yVah, yVal);
+      const vaH = Math.abs(yVal - yVah);
+      ctx.fillStyle = "rgba(37, 99, 235, 0.045)";
+      ctx.fillRect(0, vaTop, plotRight, vaH);
+    }
+
+    // Helper to draw full-width zone line + left-side pill label
+    function drawZoneLine(yCoord, color, label, dashed) {
+      if (yCoord === null || yCoord < 4 || yCoord > plotBottom - 4) return;
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = dashed ? 1 : 1.5;
+      if (dashed) ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(0, yCoord);
+      ctx.lineTo(plotRight, yCoord);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.font = "600 10px 'JetBrains Mono', ui-monospace, monospace";
+      const lw = ctx.measureText(label).width;
+      const boxY = Math.max(28, Math.min(plotBottom - 18, yCoord - 9));
+      ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1;
+      ctx.fillRect(8, boxY, lw + 10, 16);
+      ctx.strokeRect(8, boxY, lw + 10, 16);
+      ctx.fillStyle = color;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, 13, boxY + 8);
+      ctx.restore();
+    }
+
+    drawZoneLine(yVah, "#475569", `VAH ₹${vahPrice.toFixed(1)}`, true);
+    drawZoneLine(yVal, "#475569", `VAL ₹${valPrice.toFixed(1)}`, true);
+    drawZoneLine(yPoc, "#1D4ED8", `POC ₹${pocPriceNum.toFixed(1)}`, false);
+
+    // 2. Draw horizontal Volume Profile bars + HVN / LVN markers
     for (let b = 0; b < numBins; b++) {
       const bin = bins[b];
       if (bin.total <= 0) continue;
@@ -332,6 +356,8 @@ export function renderStockCharts(priceContainer, rsiContainer, chartData, setup
       const downW = totalW - upW;
       const startX = plotRight - totalW;
       const isVa = inVA.has(b);
+      const isHvn = b !== pocIdx && bin.total >= maxBinVol * 0.72;
+      const isLvn = isVa && bin.total <= maxBinVol * 0.22;
 
       if (downW > 0) {
         ctx.fillStyle = b === pocIdx ? "rgba(220, 38, 38, 0.45)" : isVa ? "rgba(220, 38, 38, 0.28)" : "rgba(220, 38, 38, 0.14)";
@@ -343,30 +369,41 @@ export function renderStockCharts(priceContainer, rsiContainer, chartData, setup
       }
 
       if (b === pocIdx) {
-        ctx.strokeStyle = "rgba(37, 99, 235, 0.90)";
-        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = "rgba(37, 99, 235, 0.95)";
+        ctx.lineWidth = 1.4;
         ctx.strokeRect(startX + 0.5, barY + 0.5, Math.max(1, totalW - 1), Math.max(1, barH - 1));
-        ctx.font = "600 10px 'JetBrains Mono', ui-monospace, monospace";
-        ctx.fillStyle = "#1D4ED8";
+      } else if (isHvn) {
+        ctx.strokeStyle = "rgba(217, 119, 6, 0.75)";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(startX + 0.5, barY + 0.5, Math.max(1, totalW - 1), Math.max(1, barH - 1));
+        ctx.font = "600 9px 'JetBrains Mono', ui-monospace, monospace";
+        ctx.fillStyle = "#B45309";
         ctx.textAlign = "right";
         ctx.textBaseline = "middle";
-        ctx.fillText(`POC ₹${pocPriceNum.toFixed(1)}`, startX - 6, barY + barH / 2);
+        ctx.fillText("HVN", startX - 4, barY + barH / 2);
+      } else if (isLvn) {
+        ctx.font = "600 9px 'JetBrains Mono', ui-monospace, monospace";
+        ctx.fillStyle = "#94A3B8";
+        ctx.textAlign = "right";
+        ctx.textBaseline = "middle";
+        ctx.fillText("LVN", startX - 4, barY + barH / 2);
       }
     }
 
-    // Compact VPVR summary pill at top-left
-    const legendText = `VP  POC ₹${pocPriceNum.toFixed(1)}  |  VAH ₹${vahPrice.toFixed(1)}  |  VAL ₹${valPrice.toFixed(1)}`;
+    // 3. Compact VPVR summary pill at top-left showing visible bar count & zones
+    const visibleBarsCount = Math.max(1, toIdx - fromIdx + 1);
+    const legendText = `VP (${visibleBarsCount} bars)  POC ₹${pocPriceNum.toFixed(1)}  |  VAH ₹${vahPrice.toFixed(1)}  |  VAL ₹${valPrice.toFixed(1)}`;
     ctx.font = "600 10.5px 'JetBrains Mono', ui-monospace, monospace";
     const textW = ctx.measureText(legendText).width;
-    ctx.fillStyle = "rgba(248, 250, 252, 0.92)";
-    ctx.strokeStyle = "#E2E8F0";
+    ctx.fillStyle = "rgba(248, 250, 252, 0.94)";
+    ctx.strokeStyle = "#CBD5E1";
     ctx.lineWidth = 1;
-    ctx.fillRect(10, 8, textW + 14, 20);
-    ctx.strokeRect(10, 8, textW + 14, 20);
-    ctx.fillStyle = "#334155";
+    ctx.fillRect(8, 8, textW + 14, 20);
+    ctx.strokeRect(8, 8, textW + 14, 20);
+    ctx.fillStyle = "#1E293B";
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    ctx.fillText(legendText, 17, 18);
+    ctx.fillText(legendText, 15, 18);
 
     ctx.restore();
   }
