@@ -41,6 +41,7 @@ class MarketRegimeResponse(BaseModel):
     hmm_regime: Optional[str] = None
     hmm_probs: Optional[Dict[str, float]] = None
     garch_vol_annualized_pct: Optional[float] = None
+    suggested_size_mult: Optional[float] = None
 
 
 class GateAuditItem(BaseModel):

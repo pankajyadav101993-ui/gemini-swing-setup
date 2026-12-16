@@ -61,12 +61,14 @@ def evaluate_forward_outcome(
 
         if bar_l <= active_stop:
             if breakeven_armed:
+                # 50% already booked at +1.0R, remaining 50% exited at breakeven
+                ret_pct = 0.5 * (risk / entry_ref) * 100.0
                 return {
                     "bars_tracked": j - trigger_idx,
-                    "outcome_status": "BREAKEVEN_STOP",
-                    "is_win": False,
-                    "realized_r": 0.0,
-                    "return_pct": 0.0,
+                    "outcome_status": "PARTIAL_1R_BE",
+                    "is_win": True,
+                    "realized_r": 0.5,
+                    "return_pct": round(ret_pct, 2),
                     "mfe_r": round(mfe_r, 2),
                     "mae_r": round(mae_r, 2),
                 }
@@ -81,24 +83,26 @@ def evaluate_forward_outcome(
                 "mae_r": round(min(mae_r, -1.0), 2),
             }
         if bar_h >= t1_level:
-            ret_pct = ((t1_level - entry_ref) / entry_ref) * 100.0
+            eff_r = 1.5 if breakeven_armed else 2.0
+            ret_pct = ((t1_level - entry_ref) / entry_ref) * (0.75 if breakeven_armed else 1.0) * 100.0
             return {
                 "bars_tracked": j - trigger_idx,
                 "outcome_status": "WIN_T1",
                 "is_win": True,
-                "realized_r": 2.0,
+                "realized_r": eff_r,
                 "return_pct": round(ret_pct, 2),
                 "mfe_r": round(max(mfe_r, 2.0), 2),
                 "mae_r": round(mae_r, 2),
             }
-        # Trail SL to breakeven for subsequent bars once +1.0R is reached
+        # Book 50% at +1.0R and trail remaining 50% SL to breakeven for subsequent bars
         if (not breakeven_armed) and bar_h >= be_trigger:
             breakeven_armed = True
             active_stop = entry_ref
 
     last_close = float(df.loc[end_idx, "close"])
-    realized_r = (last_close - entry_ref) / risk
-    ret_pct = ((last_close - entry_ref) / entry_ref) * 100.0
+    raw_r = (last_close - entry_ref) / risk
+    realized_r = (0.5 * 1.0 + 0.5 * raw_r) if breakeven_armed else raw_r
+    ret_pct = (0.5 * (risk / entry_ref) * 100.0 + 0.5 * ((last_close - entry_ref) / entry_ref) * 100.0) if breakeven_armed else (((last_close - entry_ref) / entry_ref) * 100.0)
 
     if bars_tracked >= horizon:
         return {

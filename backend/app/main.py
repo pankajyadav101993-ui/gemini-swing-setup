@@ -57,11 +57,37 @@ def _seed_initial_state() -> None:
         threading.Thread(target=_background_initial_scan, daemon=True).start()
 
 
+def _scheduled_eod_scan() -> None:
+    """Automated Mon-Fri 15:35 IST post-market NSE scan."""
+    db = SessionLocal()
+    try:
+        run_full_scan(db)
+    except Exception:
+        pass
+    finally:
+        db.close()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
     _seed_initial_state()
+    scheduler = None
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        try:
+            from apscheduler.schedulers.background import BackgroundScheduler
+
+            scheduler = BackgroundScheduler(timezone="Asia/Kolkata")
+            scheduler.add_job(_scheduled_eod_scan, "cron", day_of_week="mon-fri", hour=15, minute=35)
+            scheduler.start()
+        except Exception:
+            scheduler = None
     yield
+    if scheduler is not None:
+        try:
+            scheduler.shutdown(wait=False)
+        except Exception:
+            pass
 
 
 app = FastAPI(title=settings.app_name, lifespan=lifespan)

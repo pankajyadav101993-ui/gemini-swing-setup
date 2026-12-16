@@ -6,13 +6,16 @@ import pandas as pd
 from sqlalchemy.orm import Session
 
 from app.engine.data_fetcher import (
+    SECTOR_TO_INDEX,
     TIMEFRAME_CONFIG,
     fetch_market_bundle,
     fetch_symbol_timeframe_df,
     format_ist_timestamp,
+    get_sector_rs_map,
     load_symbol_universe,
 )
 from app.engine.indicators import compute_ema, compute_rsi, enrich_indicators
+from app.engine.regime_hmm import fit_markov_regime_garch
 from app.engine.strategies import detect_recent_setup
 from app.engine.trap_filter import build_execution_review, evaluate_anti_trap
 from app.models import ScanResult, ScanRun, ScannerConfig
@@ -72,8 +75,23 @@ def compute_market_regime(
             "Breakout volume threshold tightened to >= 2.0x 20-DMA."
         )
 
+    hmm = fit_markov_regime_garch(nifty_df, vix_df)
+    hmm_reg = hmm.get("hmm_regime", "Choppy")
+    if regime == "Bearish":
+        size_mult = 0.0
+    elif regime == "Bullish" and hmm_reg == "Bullish":
+        size_mult = 1.0
+    elif regime == "Bullish":
+        size_mult = 0.75
+    elif regime == "Choppy" and hmm_reg == "Bullish":
+        size_mult = 0.50
+    else:
+        size_mult = 0.35
+
     return {
         "regime": regime,
+        "hmm_regime": hmm_reg,
+        "suggested_size_mult": size_mult,
         "nifty_close": round(nifty_close, 2),
         "nifty_change": round(nifty_change, 2),
         "nifty_change_pct": round(nifty_change_pct, 2),
@@ -84,7 +102,7 @@ def compute_market_regime(
         "advances": advances,
         "declines": declines,
         "advance_decline_ratio": round(ad_ratio, 2),
-        "regime_notes": notes,
+        "regime_notes": f"{notes} Suggested size: {int(size_mult * 100)}% (HMM: {hmm_reg}).",
     }
 
 
@@ -130,6 +148,7 @@ def run_full_scan(db: Session) -> Dict[str, Any]:
     universe_meta = {
         m["symbol"]: m for m in load_symbol_universe(cfg["universe"], cfg["custom_tickers"])
     }
+    sector_rs_map = get_sector_rs_map()
 
     evaluated: List[Dict[str, Any]] = []
     for sym, raw_df in stock_dfs.items():
@@ -144,6 +163,7 @@ def run_full_scan(db: Session) -> Dict[str, Any]:
         if not candidate:
             continue
 
+        sec_idx = SECTOR_TO_INDEX.get(meta.get("sector", ""))
         result = evaluate_anti_trap(
             candidate=candidate,
             df=enriched,
@@ -151,6 +171,7 @@ def run_full_scan(db: Session) -> Dict[str, Any]:
             market_regime=regime_info["regime"],
             config=cfg,
             event_risk=events_map.get(sym),
+            sector_rs_info=sector_rs_map.get(sec_idx) if sec_idx else None,
         )
         evaluated.append(round_nested_floats(result))
 

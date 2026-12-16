@@ -23,6 +23,8 @@ FEATURE_COLUMNS: List[str] = [
     "strat_vcp",
     "strat_ema",
     "strat_rs",
+    "strat_smc",
+    "hpz_score",
 ]
 
 FEATURE_LABELS: Dict[str, Dict[str, str]] = {
@@ -45,6 +47,8 @@ FEATURE_LABELS: Dict[str, Dict[str, str]] = {
     "strat_vcp": {"label": "Strategy: VCP Breakout", "pillar": "follow_through_tightness"},
     "strat_ema": {"label": "Strategy: EMA Pullback", "pillar": "follow_through_tightness"},
     "strat_rs": {"label": "Strategy: RS Momentum", "pillar": "relative_strength"},
+    "strat_smc": {"label": "Strategy: SMC + Fib HPZ", "pillar": "candle_quality"},
+    "hpz_score": {"label": "SMC + Fib HPZ Confluence", "pillar": "overhead_clearance"},
 }
 
 
@@ -75,6 +79,8 @@ def extract_feature_dict(
         "strat_vcp": 1.0 if strat == "VCP_BREAKOUT" else 0.0,
         "strat_ema": 1.0 if strat == "EMA_PULLBACK" else 0.0,
         "strat_rs": 1.0 if strat == "RS_MOMENTUM" else 0.0,
+        "strat_smc": 1.0 if strat == "SMC_FIB_HPZ" else 0.0,
+        "hpz_score": float((setup.get("hpz") or {}).get("hpz_score", setup.get("hpz_score", 0.0))),
     }
 
 
@@ -101,6 +107,8 @@ def vectorize_feature_dicts(feature_dicts: List[Dict[str, float]]) -> np.ndarray
             1.0 if float(fd.get("strat_vcp", 0.0)) > 0.5 else 0.0,
             1.0 if float(fd.get("strat_ema", 0.0)) > 0.5 else 0.0,
             1.0 if float(fd.get("strat_rs", 0.0)) > 0.5 else 0.0,
+            1.0 if float(fd.get("strat_smc", 0.0)) > 0.5 else 0.0,
+            float(np.clip(fd.get("hpz_score", 0.0), 0.0, 100.0)),
         ]
         rows.append(row)
     arr = np.asarray(rows, dtype=float)

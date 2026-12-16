@@ -131,6 +131,12 @@ def get_market_regime(db: Session = Depends(get_db)):
         "hmm_regime": hmm_summary["hmm_regime"] if hmm_summary else None,
         "hmm_probs": hmm_summary["state_probs"] if hmm_summary else None,
         "garch_vol_annualized_pct": hmm_summary["garch_vol_annualized_pct"] if hmm_summary else None,
+        "suggested_size_mult": (
+            0.0 if run.regime == "Bearish"
+            else (1.0 if run.regime == "Bullish" and hmm_summary and hmm_summary["hmm_regime"] == "Bullish"
+                  else (0.75 if run.regime == "Bullish"
+                        else (0.50 if hmm_summary and hmm_summary["hmm_regime"] == "Bullish" else 0.35)))
+        ),
     }
     return round_nested_floats(payload)
 

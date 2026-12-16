@@ -61,6 +61,30 @@ _SECTORAL_CACHE: Dict[str, Any] = {
 }
 _SECTORAL_TTL_SEC = 300.0
 
+SECTOR_TO_INDEX: Dict[str, str] = {
+    "Financial Services": "^NSEBANK",
+    "Banking": "^NSEBANK",
+    "PSU Bank": "^CNXPSUBANK",
+    "IT": "^CNXIT",
+    "Information Technology": "^CNXIT",
+    "Automobile": "^CNXAUTO",
+    "Auto": "^CNXAUTO",
+    "Pharma": "^CNXPHARMA",
+    "Healthcare": "^CNXPHARMA",
+    "FMCG": "^CNXFMCG",
+    "Consumer Goods": "^CNXFMCG",
+    "Metals": "^CNXMETAL",
+    "Metal": "^CNXMETAL",
+    "Realty": "^CNXREALTY",
+    "Real Estate": "^CNXREALTY",
+    "Energy": "^CNXENERGY",
+    "Oil & Gas": "^CNXENERGY",
+    "Power": "^CNXENERGY",
+    "Infrastructure": "^CNXINFRA",
+    "Capital Goods": "^CNXINFRA",
+    "Industrials": "^CNXINFRA",
+}
+
 TIMEFRAME_CONFIG: Dict[str, Dict[str, Any]] = {
     "5m": {"interval": "5m", "period": "60d", "label": "5-Min NSE Intraday", "max_bars": 240, "intraday": True},
     "15m": {"interval": "15m", "period": "60d", "label": "15-Min NSE Intraday", "max_bars": 220, "intraday": True},
@@ -221,6 +245,34 @@ def fetch_sectoral_indices_dfs(force_refresh: bool = False) -> Tuple[Dict[str, p
         _SECTORAL_CACHE["dfs"] = out_dfs
         _SECTORAL_CACHE["synced_at_ist"] = synced_at
     return out_dfs, synced_at
+
+
+def get_sector_rs_map() -> Dict[str, Dict[str, Any]]:
+    """Return {sector_index_symbol: {name, rs_20d, above_ema20}} using sectoral cache."""
+    try:
+        dfs, _ = fetch_sectoral_indices_dfs(force_refresh=False)
+    except Exception:
+        return {}
+    if not dfs or "^NSEI" not in dfs or len(dfs["^NSEI"]) < 21:
+        return {}
+    nc = dfs["^NSEI"]["close"].astype(float)
+    n_ret20 = ((float(nc.iloc[-1]) - float(nc.iloc[-21])) / float(nc.iloc[-21]) * 100.0) if float(nc.iloc[-21]) > 0 else 0.0
+
+    name_map = {m["symbol"]: m["name"] for m in SECTORAL_INDICES}
+    out: Dict[str, Dict[str, Any]] = {}
+    for sym, df in dfs.items():
+        if sym == "^NSEI" or len(df) < 21:
+            continue
+        c = df["close"].astype(float)
+        ema20 = float(c.ewm(span=20, adjust=False).mean().iloc[-1])
+        ret20 = ((float(c.iloc[-1]) - float(c.iloc[-21])) / float(c.iloc[-21]) * 100.0) if float(c.iloc[-21]) > 0 else 0.0
+        out[sym] = {
+            "index_symbol": sym,
+            "index_name": name_map.get(sym, sym),
+            "rs_20d": round(ret20 - n_ret20, 2),
+            "above_ema20": bool(float(c.iloc[-1]) >= ema20),
+        }
+    return out
 
 
 def format_ist_timestamp(dt: Optional[datetime] = None) -> str:

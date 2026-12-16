@@ -92,6 +92,12 @@ def build_execution_review(result: Dict[str, Any], config: Optional[Dict[str, An
     hpz = result.get("hpz") or {}
     if hpz.get("hpz_active"):
         reasons.append(hpz.get("summary", "Active SMC + Fibonacci HPZ confluence."))
+    sec_rs = result.get("sector_rs") or {}
+    if sec_rs.get("index_name"):
+        reasons.append(
+            f"Sector Index ({sec_rs['index_name']}): 20D RS {sec_rs.get('rs_20d', 0):+.1f}% "
+            f"({'Above 20 EMA' if sec_rs.get('above_ema20') else 'Below 20 EMA'})."
+        )
 
     # Evaluate Live Validity Checks
     in_recency = (strat_code != "MONITORING") and (0 <= age <= max_age)
@@ -203,6 +209,7 @@ def evaluate_anti_trap(
     market_regime: str,
     config: Dict[str, Any],
     event_risk: Optional[Dict[str, Any]] = None,
+    sector_rs_info: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Run the 7-Gate Anti-Trap Pipeline, compute 0-100 Quality Score,
@@ -574,7 +581,15 @@ def evaluate_anti_trap(
     hpz = compute_smc_fib_hpz(df, t_idx, ref_price=entry_zone_low)
     hpz_bonus = round(min(6.0, max(0.0, (hpz["hpz_score"] - 50.0) * 0.15)), 2) if hpz.get("hpz_active") else 0.0
 
-    quality_score = round(candle_pts + volume_delivery_pts + ft_pts + rs_pts + clear_pts + mom_pts + hpz_bonus, 2)
+    # 8. Sectoral Index Leadership Adjustment (+3 / -3 pts)
+    sector_adj = 0.0
+    if sector_rs_info:
+        if sector_rs_info.get("above_ema20") and float(sector_rs_info.get("rs_20d", 0.0)) > 0.0:
+            sector_adj = 3.0
+        elif (not sector_rs_info.get("above_ema20")) and float(sector_rs_info.get("rs_20d", 0.0)) < -2.0:
+            sector_adj = -3.0
+
+    quality_score = round(candle_pts + volume_delivery_pts + ft_pts + rs_pts + clear_pts + mom_pts + hpz_bonus + sector_adj, 2)
     quality_score = min(100.0, max(0.0, quality_score))
 
     hard_failures = [g for g in gates if g["status"] == "FAIL"]
@@ -655,6 +670,7 @@ def evaluate_anti_trap(
         "latest_date": candidate.latest_date,
         "notes_summary": f"{candidate.notes} | {hpz['summary']}" if hpz.get("hpz_active") else candidate.notes,
         "hpz": hpz,
+        "sector_rs": sector_rs_info,
     }
     payload["execution_review"] = build_execution_review(payload, config)
     return payload
