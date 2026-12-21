@@ -5,7 +5,7 @@
  */
 
 import { badgeClassForStatus, escapeHtml, formatINR, formatPct } from "./formatters.js";
-import { computePositionSizing } from "./positionCalc.js";
+import { computePositionSizing } from "./positionCalc.js?v=20261221c";
 
 function validityStyle(status) {
   if (status === "VALID_READY") {

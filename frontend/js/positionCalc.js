@@ -25,6 +25,20 @@ export function computePositionSizing({ capital, riskPct, entryPrice, stopLoss, 
   }
 
   let qty = Math.floor(maxRiskBudget / riskPerShare);
+  // Keep suggested trade order value within ₹25,000 – ₹30,000
+  const minOrderInr = 25000;
+  const maxOrderInr = 30000;
+  if (entry > maxOrderInr) {
+    qty = 1;
+  } else {
+    const maxQtyAllowed = Math.max(1, Math.floor(maxOrderInr / entry));
+    const minQtyTarget = Math.ceil(minOrderInr / entry);
+    if (qty * entry > maxOrderInr) {
+      qty = maxQtyAllowed;
+    } else if (qty * entry < minOrderInr) {
+      qty = minQtyTarget <= maxQtyAllowed ? minQtyTarget : maxQtyAllowed;
+    }
+  }
   // Cap deployed capital to available capital
   if (qty * entry > cap && cap > 0) {
     qty = Math.floor(cap / entry);

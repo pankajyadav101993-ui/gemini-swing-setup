@@ -3,11 +3,11 @@
  */
 
 import { renderStockCharts } from "./chart.js?v=20261214c";
-import { openExecutionModal } from "./executionModal.js";
+import { openExecutionModal } from "./executionModal.js?v=20261221c";
 import { badgeClassForStatus, escapeHtml, formatINR, formatPct, scoreColor } from "./formatters.js";
 import { renderIndexPage } from "./indexPage.js?v=20261214c";
 import { renderMlLab } from "./mlLab.js";
-import { bindPositionCalculator } from "./positionCalc.js";
+import { bindPositionCalculator } from "./positionCalc.js?v=20261221c";
 import { openRegimeHmmModal } from "./regimeModal.js?v=20261214d";
 import { renderSmcPage } from "./smcPage.js?v=20261214f";
 import { renderSmcProjectionPage } from "./smcProjectionPage.js?v=20261221";

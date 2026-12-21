@@ -16,6 +16,23 @@ from app.ml.outcome_tracker import evaluate_forward_outcome
 from app.models import SMCPaperTrade
 
 
+def _calc_order_qty(entry: float, sl: float, min_order: float = 25000.0, max_order: float = 30000.0) -> int:
+    """Size trade quantity keeping order value within Rs 25,000 - Rs 30,000."""
+    if entry <= 0:
+        return 1
+    if entry > max_order:
+        return 1
+    risk = max(entry - sl, entry * 0.01)
+    qty = max(1, int(5000.0 / risk))
+    max_qty = max(1, int(max_order // entry))
+    min_qty = int((min_order + entry - 0.01) // entry)
+    if qty * entry > max_order:
+        qty = max_qty
+    elif qty * entry < min_order:
+        qty = min_qty if min_qty <= max_qty else max_qty
+    return max(1, qty)
+
+
 def _calc_peak_and_latest(df: pd.DataFrame, trigger_idx: int, entry_price: float) -> Tuple[float, float, int]:
     """Return (peak_pct, latest_close, bars_after) strictly after trigger_idx."""
     if df is None or trigger_idx >= len(df) - 1 or entry_price <= 0:
@@ -54,7 +71,7 @@ def auto_execute_prime_smc_setups(
         entry = float(it["close"])
         sl = float(it["stop_loss"])
         risk = max(entry - sl, entry * 0.01)
-        qty = max(1, int(5000.0 / risk))
+        qty = _calc_order_qty(entry, sl)
 
         row = SMCPaperTrade(
             symbol=sym,
@@ -202,7 +219,7 @@ def backfill_prime_smc_history(
             risk = max(close - stop_loss, close * 0.01)
             target_1 = round(close + 2.0 * risk, 2)
             target_2 = round(close + 3.0 * risk, 2)
-            qty = max(1, int(5000.0 / risk))
+            qty = _calc_order_qty(close, stop_loss)
 
             smc_score = min(
                 100.0,
