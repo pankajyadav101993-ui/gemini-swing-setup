@@ -841,10 +841,24 @@ def list_watchlist(db: Session = Depends(get_db)):
     _, rows = _latest_results_rows(db)
     by_sym = {r.symbol: r for r in rows}
     items = db.query(WatchlistItem).order_by(WatchlistItem.updated_at.desc()).all()
+    live_dfs = _LATEST_LIVE_CACHE.get("stock_dfs") or {}
+
+    def _resolve_current_price(sym: str, fallback: float) -> float:
+        if sym in by_sym:
+            return float(by_sym[sym].close)
+        df = live_dfs.get(sym)
+        if df is not None and not df.empty:
+            return float(df["close"].iloc[-1])
+        fetched = _fetch_single_yfinance(sym, period="6mo")
+        if fetched is not None and not fetched.empty:
+            _LATEST_LIVE_CACHE.setdefault("stock_dfs", {})[sym] = fetched
+            return float(fetched["close"].iloc[-1])
+        return float(fallback)
+
     enriched = [
         _compute_journal_metrics(
             it,
-            float(by_sym[it.symbol].close) if it.symbol in by_sym else it.entry_price,
+            _resolve_current_price(it.symbol, it.entry_price),
             by_sym.get(it.symbol),
         )
         for it in items
