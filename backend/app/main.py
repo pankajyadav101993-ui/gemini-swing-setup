@@ -148,6 +148,11 @@ def page_smc():
     return _serve_spa()
 
 
+@app.get("/smc-success")
+def page_smc_success():
+    return _serve_spa()
+
+
 @app.get("/stock/{symbol}")
 def page_stock_detail(symbol: str):
     return _serve_spa()

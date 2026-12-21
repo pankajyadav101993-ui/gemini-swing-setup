@@ -180,3 +180,36 @@ class MLModelVersion(Base):
     artifact_path = Column(String(256), nullable=False, default="")
     notes = Column(Text, nullable=False, default="")
     created_at = Column(DateTime, default=utc_now, nullable=False)
+
+
+class SMCPaperTrade(Base):
+    """Auto-executed Prime SMC paper trades and backfilled Prime SMC projections."""
+
+    __tablename__ = "smc_paper_trades"
+
+    id = Column(Integer, primary_key=True, index=True)
+    symbol = Column(String(32), nullable=False, index=True)
+    name = Column(String(128), nullable=False, default="")
+    sector = Column(String(64), nullable=False, default="Unknown")
+    trigger_date = Column(String(16), nullable=False, index=True)
+    smc_pattern = Column(String(64), nullable=False, index=True)
+    smc_grade = Column(String(32), nullable=False, default="Prime SMC")
+    smc_score = Column(Float, nullable=False, default=0.0)
+    hpz_score = Column(Float, nullable=False, default=0.0)
+    entry_price = Column(Float, nullable=False)
+    stop_loss = Column(Float, nullable=False)
+    target_1 = Column(Float, nullable=False)
+    target_2 = Column(Float, nullable=False)
+    quantity = Column(Integer, nullable=False, default=1)
+    source = Column(String(24), nullable=False, default="live_auto", index=True)  # live_auto | historical_backfill
+    outcome_status = Column(String(24), nullable=False, default="OPEN", index=True)
+    is_win = Column(Boolean, nullable=True)
+    realized_r = Column(Float, nullable=False, default=0.0)
+    return_pct = Column(Float, nullable=False, default=0.0)
+    peak_pct = Column(Float, nullable=False, default=0.0)
+    moved_1pct = Column(Boolean, nullable=False, default=False)
+    bars_tracked = Column(Integer, nullable=False, default=0)
+    latest_close = Column(Float, nullable=False, default=0.0)
+    notes = Column(Text, nullable=False, default="")
+    created_at = Column(DateTime, default=utc_now, nullable=False)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now, nullable=False)

@@ -10,6 +10,7 @@ import { renderMlLab } from "./mlLab.js";
 import { bindPositionCalculator } from "./positionCalc.js";
 import { openRegimeHmmModal } from "./regimeModal.js?v=20261214d";
 import { renderSmcPage } from "./smcPage.js?v=20261214f";
+import { renderSmcProjectionPage } from "./smcProjectionPage.js?v=20261221";
 import { openVixDetailsModal } from "./vixModal.js?v=20261208";
 
 const appState = {
@@ -129,7 +130,7 @@ async function quickAddWatchlist(item) {
       const cached = JSON.parse(localStorage.getItem("gemini_swing_watchlist") || "[]");
       const next = [item, ...cached.filter((x) => x.symbol !== item.symbol)];
       localStorage.setItem("gemini_swing_watchlist", JSON.stringify(next));
-    } catch (_) {}
+    } catch (_) { }
     showToast(`${item.symbol} saved to Watchlist`);
   } catch (err) {
     showToast(`Could not save ${item.symbol}: ${err.message}`);
@@ -158,7 +159,7 @@ function launchExecutionReview(setup) {
         renderRoute();
       }
     },
-    onWatchlisted: () => {},
+    onWatchlisted: () => { },
     onInspectChart: (sym) => navigateTo(`/stock/${sym}`),
   });
 }
@@ -623,10 +624,10 @@ async function renderStockDetail(root, symbol) {
 
   const gatesHtml = (s.gates || []).length
     ? s.gates
-        .map((g) => {
-          const cls = g.status === "FAIL" ? "fail" : g.status === "WARN" ? "warn" : "";
-          const badgeCls = badgeClassForStatus(g.status);
-          return `
+      .map((g) => {
+        const cls = g.status === "FAIL" ? "fail" : g.status === "WARN" ? "warn" : "";
+        const badgeCls = badgeClassForStatus(g.status);
+        return `
             <div class="gate-row ${cls}">
               <div class="gate-header">
                 <span class="gate-title">Gate ${g.gate_number}: ${escapeHtml(g.gate_name)}</span>
@@ -636,8 +637,8 @@ async function renderStockDetail(root, symbol) {
               <div class="gate-reason">${escapeHtml(g.reason)}</div>
             </div>
           `;
-        })
-        .join("")
+      })
+      .join("")
     : `<div class="gate-row"><div class="gate-reason">${escapeHtml(s.notes_summary)}</div></div>`;
 
   const rev = s.execution_review || {
@@ -879,18 +880,17 @@ async function renderTraps(root) {
           </tr>
         </thead>
         <tbody>
-          ${
-            data.items.length
-              ? data.items
-                  .map((it) => {
-                    const failGates = (it.gates || []).filter((g) => g.status === "FAIL");
-                    const metricsHtml = failGates
-                      .map((g) => `<div class="num" style="font-size:12px;"><strong>G${g.gate_number}:</strong> ${escapeHtml(g.metric_label)}</div>`)
-                      .join("");
-                    const reasonsHtml = (it.rejection_reasons || [])
-                      .map((r) => `<span class="badge badge-trap" style="margin:2px 4px 2px 0;">${escapeHtml(r)}</span>`)
-                      .join("");
-                    return `
+          ${data.items.length
+      ? data.items
+        .map((it) => {
+          const failGates = (it.gates || []).filter((g) => g.status === "FAIL");
+          const metricsHtml = failGates
+            .map((g) => `<div class="num" style="font-size:12px;"><strong>G${g.gate_number}:</strong> ${escapeHtml(g.metric_label)}</div>`)
+            .join("");
+          const reasonsHtml = (it.rejection_reasons || [])
+            .map((r) => `<span class="badge badge-trap" style="margin:2px 4px 2px 0;">${escapeHtml(r)}</span>`)
+            .join("");
+          return `
                       <tr>
                         <td>
                           <div class="ticker-cell">
@@ -917,10 +917,10 @@ async function renderTraps(root) {
                         </td>
                       </tr>
                     `;
-                  })
-                  .join("")
-              : `<tr><td colspan="7" style="text-align:center;padding:28px;color:var(--text-secondary);">No blocked traps match current filters.</td></tr>`
-          }
+        })
+        .join("")
+      : `<tr><td colspan="7" style="text-align:center;padding:28px;color:var(--text-secondary);">No blocked traps match current filters.</td></tr>`
+    }
         </tbody>
       </table>
     </div>
@@ -1061,20 +1061,18 @@ async function renderWatchlist(root) {
           </tr>
         </thead>
         <tbody>
-          ${
-            filteredItems.length
-              ? filteredItems
-                  .map(
-                    (it) => `
+          ${filteredItems.length
+      ? filteredItems
+        .map(
+          (it) => `
                   <tr data-wl-id="${it.id}">
                     <td>
                       <a href="/stock/${escapeHtml(it.symbol)}" class="ticker-symbol" data-inspect="${escapeHtml(it.symbol)}">${escapeHtml(it.symbol)}</a>
                       <div class="ticker-meta">${escapeHtml(it.strategy_label)} &middot; CMP ${formatINR(it.current_price)}</div>
-                      ${
-                        it.strategy_logic
-                          ? `<div class="ticker-meta" title="${escapeHtml(it.strategy_logic)}" style="max-width:210px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Logic: ${escapeHtml(it.strategy_logic)}</div>`
-                          : ""
-                      }
+                      ${it.strategy_logic
+              ? `<div class="ticker-meta" title="${escapeHtml(it.strategy_logic)}" style="max-width:210px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Logic: ${escapeHtml(it.strategy_logic)}</div>`
+              : ""
+            }
                     </td>
                     <td>
                       <span class="badge ${validityBadge(it.live_validity)}">${escapeHtml(it.live_validity || "Valid / Active")}</span>
@@ -1104,29 +1102,27 @@ async function renderWatchlist(root) {
                     </td>
                     <td>
                       <input class="input-ctrl wl-field" data-field="notes" type="text" value="${escapeHtml(it.notes)}" style="min-width:180px;">
-                      ${
-                        it.selection_reason
-                          ? `<div class="ticker-meta" style="margin-top:4px;max-width:230px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${escapeHtml(it.selection_reason)}">${escapeHtml(it.selection_reason)}</div>`
-                          : ""
-                      }
+                      ${it.selection_reason
+              ? `<div class="ticker-meta" style="margin-top:4px;max-width:230px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${escapeHtml(it.selection_reason)}">${escapeHtml(it.selection_reason)}</div>`
+              : ""
+            }
                     </td>
                     <td>
                       <div style="display:flex;flex-direction:column;gap:5px;">
                         <button class="btn btn-primary btn-sm" data-wl-save="${it.id}">Save</button>
-                        ${
-                          it.status === "entered"
-                            ? `<button class="btn btn-secondary btn-sm" data-wl-close="${it.id}" data-cmp="${it.current_price ?? it.entry_price ?? ""}">Close Trade</button>`
-                            : ""
-                        }
+                        ${it.status === "entered"
+              ? `<button class="btn btn-secondary btn-sm" data-wl-close="${it.id}" data-cmp="${it.current_price ?? it.entry_price ?? ""}">Close Trade</button>`
+              : ""
+            }
                         <button class="btn btn-danger-outline btn-sm" data-wl-del="${it.id}">Delete</button>
                       </div>
                     </td>
                   </tr>
                 `
-                  )
-                  .join("")
-              : `<tr><td colspan="8" style="text-align:center;padding:28px;color:var(--text-secondary);">No items in this portfolio tab yet. Select a trade for execution from the Dashboard.</td></tr>`
-          }
+        )
+        .join("")
+      : `<tr><td colspan="8" style="text-align:center;padding:28px;color:var(--text-secondary);">No items in this portfolio tab yet. Select a trade for execution from the Dashboard.</td></tr>`
+    }
         </tbody>
       </table>
     </div>
@@ -1370,6 +1366,8 @@ async function renderRoute() {
       await renderMlLab(root, { apiFetch, navigateTo, showToast });
     } else if (pathname === "/smc") {
       await renderSmcPage(root, { apiFetch, navigateTo, launchExecutionReview });
+    } else if (pathname === "/smc-success") {
+      await renderSmcProjectionPage(root, { apiFetch, navigateTo, showToast });
     } else if (pathname === "/index") {
       await renderIndexPage(root, {
         apiFetch,

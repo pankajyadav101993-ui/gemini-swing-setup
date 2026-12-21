@@ -21,6 +21,12 @@ from app.engine.data_fetcher import (
 from app.engine.indicators import compute_ema, compute_rsi
 from app.engine.regime_hmm import fit_markov_regime_garch
 from app.engine.smc_fib import scan_smc_universe
+from app.engine.smc_projection import (
+    auto_execute_prime_smc_setups,
+    backfill_prime_smc_history,
+    build_smc_projection_summary,
+    refresh_open_smc_trades,
+)
 from app.engine.scanner import (
     config_to_dict,
     get_latest_scan_run,
@@ -652,6 +658,10 @@ def get_smc_setups(
         _SMC_CACHE["items"] = base_setups
         _SMC_CACHE["total_universe"] = total_universe
 
+        # Automatically paper-execute every Prime SMC suggestion & update open trades
+        auto_execute_prime_smc_setups(db, base_setups, stock_dfs, source="live_auto")
+        refresh_open_smc_trades(db, stock_dfs)
+
     all_setups = [
         x for x in base_setups
         if x.get("hpz_score", 0.0) >= min_hpz or min_hpz <= 55.0
@@ -687,6 +697,67 @@ def get_smc_setups(
             "patterns": patterns,
             "sectors": sectors,
             "items": items,
+        }
+    )
+
+
+def _ensure_smc_market_bundle() -> tuple:
+    stock_dfs = _LATEST_LIVE_CACHE.get("stock_dfs") or {}
+    nifty_df = _LATEST_LIVE_CACHE.get("nifty_df")
+    if not stock_dfs or nifty_df is None or nifty_df.empty:
+        _, stock_dfs, nifty_df, _, _ = fetch_market_bundle(universe="Nifty 500")
+    return stock_dfs, nifty_df
+
+
+@router.get("/smc/projection")
+def get_smc_projection(db: Session = Depends(get_db)):
+    summary = build_smc_projection_summary(db)
+    if summary["total_trades"] == 0:
+        try:
+            stock_dfs, nifty_df = _ensure_smc_market_bundle()
+            universe_meta = {m["symbol"]: m for m in load_symbol_universe("Nifty 500")}
+            backfill_prime_smc_history(db, stock_dfs, nifty_df, universe_meta)
+            live_setups = scan_smc_universe(stock_dfs, nifty_df, universe_meta, min_hpz=55.0)
+            auto_execute_prime_smc_setups(db, live_setups, stock_dfs, source="live_auto")
+            refresh_open_smc_trades(db, stock_dfs)
+            summary = build_smc_projection_summary(db)
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=f"SMC projection initialization failed: {exc}")
+    return round_nested_floats(summary)
+
+
+@router.post("/smc/projection/sync")
+def sync_smc_projection(
+    include_backfill: bool = Query(True),
+    db: Session = Depends(get_db),
+):
+    try:
+        stock_dfs, nifty_df = _ensure_smc_market_bundle()
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Live market data unavailable: {exc}")
+
+    universe_meta = {m["symbol"]: m for m in load_symbol_universe("Nifty 500")}
+    backfilled = 0
+    if include_backfill:
+        backfilled = backfill_prime_smc_history(db, stock_dfs, nifty_df, universe_meta)
+
+    live_setups = scan_smc_universe(stock_dfs, nifty_df, universe_meta, min_hpz=55.0)
+    run = get_latest_scan_run(db)
+    _SMC_CACHE["ts"] = time.time()
+    _SMC_CACHE["run_id"] = run.id if run else None
+    _SMC_CACHE["items"] = live_setups
+    _SMC_CACHE["total_universe"] = len(stock_dfs)
+
+    auto_added = auto_execute_prime_smc_setups(db, live_setups, stock_dfs, source="live_auto")
+    refreshed = refresh_open_smc_trades(db, stock_dfs)
+    summary = build_smc_projection_summary(db)
+    return round_nested_floats(
+        {
+            "status": "ok",
+            "backfilled_added": backfilled,
+            "live_auto_executed": auto_added,
+            "open_refreshed": refreshed,
+            **summary,
         }
     )
 
