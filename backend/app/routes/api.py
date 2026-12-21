@@ -843,22 +843,62 @@ def list_watchlist(db: Session = Depends(get_db)):
     items = db.query(WatchlistItem).order_by(WatchlistItem.updated_at.desc()).all()
     live_dfs = _LATEST_LIVE_CACHE.get("stock_dfs") or {}
 
-    def _resolve_current_price(sym: str, fallback: float) -> float:
-        if sym in by_sym:
-            return float(by_sym[sym].close)
+    def _resolve_df_and_price(sym: str, fallback: float):
         df = live_dfs.get(sym)
+        if df is None or df.empty:
+            fetched = _fetch_single_yfinance(sym, period="6mo")
+            if fetched is not None and not fetched.empty:
+                _LATEST_LIVE_CACHE.setdefault("stock_dfs", {})[sym] = fetched
+                df = fetched
+        if sym in by_sym:
+            return df, float(by_sym[sym].close)
         if df is not None and not df.empty:
-            return float(df["close"].iloc[-1])
-        fetched = _fetch_single_yfinance(sym, period="6mo")
-        if fetched is not None and not fetched.empty:
-            _LATEST_LIVE_CACHE.setdefault("stock_dfs", {})[sym] = fetched
-            return float(fetched["close"].iloc[-1])
-        return float(fallback)
+            return df, float(df["close"].iloc[-1])
+        return df, float(fallback)
+
+    auto_closed_sl: List[str] = []
+    dirty = False
+    resolved_prices: Dict[int, float] = {}
+
+    for it in items:
+        df, cmp_price = _resolve_df_and_price(it.symbol, it.entry_price or 0.0)
+        resolved_prices[it.id] = cmp_price
+
+        if it.status == "entered" and it.stop_loss is not None:
+            sl_val = float(it.stop_loss)
+            if it.exit_price is None:
+                it.exit_price = round(sl_val, 2)
+                dirty = True
+
+            sl_hit = False
+            if df is not None and not df.empty and "date" in df.columns and it.created_at:
+                from datetime import timezone
+                from zoneinfo import ZoneInfo
+
+                entry_date_ist = it.created_at.replace(tzinfo=timezone.utc).astimezone(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d")
+                after = df[df["date"].astype(str) > entry_date_ist]
+                if not after.empty and float(after["low"].astype(float).min()) <= sl_val:
+                    sl_hit = True
+            elif it.created_at is None and cmp_price <= sl_val:
+                sl_hit = True
+
+            if sl_hit:
+                exit_px = round(sl_val, 2)
+                it.status = "closed"
+                it.exit_price = exit_px
+                sl_note = f"Auto-exited at Stop-Loss ₹{exit_px:,.2f}"
+                if sl_note not in (it.notes or ""):
+                    it.notes = f"{it.notes} | {sl_note}".strip(" |")
+                auto_closed_sl.append(it.symbol)
+                dirty = True
+
+    if dirty:
+        db.commit()
 
     enriched = [
         _compute_journal_metrics(
             it,
-            _resolve_current_price(it.symbol, it.entry_price),
+            resolved_prices.get(it.id, it.entry_price),
             by_sym.get(it.symbol),
         )
         for it in items
@@ -874,6 +914,7 @@ def list_watchlist(db: Session = Depends(get_db)):
         {
             "count": len(enriched),
             "total_pnl_inr": total_pnl,
+            "auto_closed_sl": auto_closed_sl,
             "portfolio_summary": {
                 "active_count": len(active_items),
                 "watching_count": len(watching_items),

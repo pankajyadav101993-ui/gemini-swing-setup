@@ -955,6 +955,9 @@ async function renderWatchlist(root) {
   let data;
   try {
     data = await apiFetch("/api/watchlist");
+    if ((data.auto_closed_sl || []).length) {
+      showToast(`Auto-exited at Stop-Loss: ${data.auto_closed_sl.join(", ")}`);
+    }
     localStorage.setItem("gemini_swing_watchlist", JSON.stringify(data.items || []));
   } catch (_) {
     const cached = JSON.parse(localStorage.getItem("gemini_swing_watchlist") || "[]");
@@ -1089,7 +1092,7 @@ async function renderWatchlist(root) {
                       <div style="display:flex;flex-direction:column;gap:4px;">
                         <input class="input-ctrl num wl-field" data-field="entry_price" type="number" step="0.05" value="${it.entry_price ?? ""}" placeholder="Entry" style="width:92px;height:28px;">
                         <input class="input-ctrl num wl-field" data-field="stop_loss" type="number" step="0.05" value="${it.stop_loss ?? ""}" placeholder="SL" style="width:92px;height:28px;">
-                        <input class="input-ctrl num wl-field" data-field="exit_price" type="number" step="0.05" value="${it.exit_price ?? ""}" placeholder="Exit ₹" style="width:92px;height:28px;">
+                        <input class="input-ctrl num wl-field" data-field="exit_price" type="number" step="0.05" value="${it.exit_price ?? (it.status === "entered" ? (it.stop_loss ?? "") : "")}" placeholder="SL Exit ₹" style="width:92px;height:28px;">
                       </div>
                     </td>
                     <td>
