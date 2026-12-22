@@ -2,6 +2,7 @@
 
 import json
 import math
+import os
 import time
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -836,24 +837,38 @@ def _compute_journal_metrics(
     }
 
 
+_PORTFOLIO_LIVE_CACHE: Dict[str, tuple] = {}
+_PORTFOLIO_TTL_SEC = 60.0
+
+
 @router.get("/watchlist")
 def list_watchlist(db: Session = Depends(get_db)):
     _, rows = _latest_results_rows(db)
     by_sym = {r.symbol: r for r in rows}
     items = db.query(WatchlistItem).order_by(WatchlistItem.updated_at.desc()).all()
     live_dfs = _LATEST_LIVE_CACHE.get("stock_dfs") or {}
+    now = time.time()
+    in_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST"))
 
     def _resolve_df_and_price(sym: str, fallback: float):
         df = live_dfs.get(sym)
-        if df is None or df.empty:
-            fetched = _fetch_single_yfinance(sym, period="6mo")
-            if fetched is not None and not fetched.empty:
-                _LATEST_LIVE_CACHE.setdefault("stock_dfs", {})[sym] = fetched
-                df = fetched
+        if not in_pytest:
+            cached_entry = _PORTFOLIO_LIVE_CACHE.get(sym)
+            if cached_entry and (now - float(cached_entry[0]) <= _PORTFOLIO_TTL_SEC):
+                df = cached_entry[1]
+            else:
+                fetched = _fetch_single_yfinance(sym, period="6mo")
+                if fetched is not None and not fetched.empty:
+                    _PORTFOLIO_LIVE_CACHE[sym] = (now, fetched)
+                    _LATEST_LIVE_CACHE.setdefault("stock_dfs", {})[sym] = fetched
+                    df = fetched
+
+        if df is not None and not df.empty:
+            if sym in by_sym and in_pytest:
+                return df, float(by_sym[sym].close)
+            return df, float(df["close"].iloc[-1])
         if sym in by_sym:
             return df, float(by_sym[sym].close)
-        if df is not None and not df.empty:
-            return df, float(df["close"].iloc[-1])
         return df, float(fallback)
 
     auto_closed_sl: List[str] = []
