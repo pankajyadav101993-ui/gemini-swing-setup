@@ -138,14 +138,14 @@ export async function renderSmcPage(root, { apiFetch, navigateTo, launchExecutio
 
     tbody.innerHTML = filtered.length
       ? filtered
-          .map((it) => {
-            const hpz = it.hpz || {};
-            const chgCls = Number(it.change_pct || 0) >= 0 ? "val-pos" : "val-neg";
-            const fibLbl = hpz.matched_fib_ratio
-              ? `Fib ${escapeHtml(hpz.matched_fib_ratio)} (${formatINR(hpz.matched_fib_price)})`
-              : "&mdash;";
-            const obZone = `${formatINR(it.zone_low)} – ${formatINR(it.zone_high)}`;
-            return `
+        .map((it) => {
+          const hpz = it.hpz || {};
+          const chgCls = Number(it.change_pct || 0) >= 0 ? "val-pos" : "val-neg";
+          const fibLbl = hpz.matched_fib_ratio
+            ? `Fib ${escapeHtml(hpz.matched_fib_ratio)} (${formatINR(hpz.matched_fib_price)})`
+            : "&mdash;";
+          const obZone = `${formatINR(it.zone_low)} – ${formatINR(it.zone_high)}`;
+          return `
               <tr>
                 <td>
                   <a href="/stock/${encodeURIComponent(it.symbol)}" class="smc-sym-link" data-sym="${escapeHtml(it.symbol)}" style="font-weight:700;color:var(--accent-blue);text-decoration:none;">
@@ -189,8 +189,8 @@ export async function renderSmcPage(root, { apiFetch, navigateTo, launchExecutio
                 </td>
               </tr>
             `;
-          })
-          .join("")
+        })
+        .join("")
       : `
         <tr>
           <td colspan="9" style="text-align:center;padding:30px;color:var(--text-secondary);">
